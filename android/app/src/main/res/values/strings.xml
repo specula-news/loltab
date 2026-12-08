@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">Loltab</string>
+	<string name="home">Home</string>
+	<string name="back">Back</string>
+	<string name="forward">Forward</string>
+	<string name="reload">Reload</string>
+	<string name="menu">Menu</string>
+	<string name="tabs">Tabs</string>
+	<string name="address_hint">Search or type a web address</string>
+	<string name="search_for">Search %1$s for “%2$s”</string>
+	<string name="new_tab">New tab</string>
+	<string name="close_tab">Close tab</string>
+	<string name="close_others">Close the others</string>
+	<string name="add_to_home">Add to Loltab Home</string>
+	<string name="remove_from_home">Remove from Loltab Home</string>
+	<string name="added_to_home">Added to Loltab Home</string>
+	<string name="removed_from_home">Removed from Loltab Home</string>
+	<string name="share">Share</string>
+	<string name="desktop_site">Desktop site</string>
+	<string name="pointer">Remote pointer</string>
+	<string name="pointer_on">Remote pointer on: the arrows move it, OK clicks</string>
+	<string name="pointer_off">Remote pointer off</string>
+	<string name="history">History</string>
+	<string name="downloads">Downloads</string>
+	<string name="settings">Settings</string>
+	<string name="exit">Exit Loltab</string>
+	<string name="on">On</string>
+	<string name="off">Off</string>
+	<string name="shield">Loltab Shield</string>
+	<string name="shield_own_page">This is one of Loltab’s own pages.</string>
+	<string name="shield_all_off">Ad blocking is switched off in Settings.</string>
+	<string name="shield_site_off">Ad blocking is off on %1$s.</string>
+	<plurals name="shield_blocked_here">
+		<item quantity="one">%d ad or tracker blocked on this page</item>
+		<item quantity="other">%d ads and trackers blocked on this page</item>
+	</plurals>
+	<string name="shield_totals">%1$s blocked today · %2$s in all</string>
+	<string name="block_on_site">Block ads on %1$s</string>
+	<string name="blocking_off_here">Ad blocking is off on this site</string>
+	<string name="blocking_back_on">Ad blocking is back on for this site</string>
+	<string name="adblock_settings">Ad blocking settings</string>
+	<string name="popup_blocked">Pop-up blocked</string>
+	<string name="back_again_to_leave">Press Back again to leave Loltab</string>
+	<string name="no_file_picker">No app on this device can pick files</string>
+	<string name="download_unsupported">Loltab can’t download this kind of file</string>
+	<string name="download_needs_permission">Loltab needs storage access to save downloads</string>
+	<string name="downloading">Downloading %1$s</string>
+	<string name="download_failed">The download didn’t start: %1$s</string>
+	<string name="no_downloads_app">This device has no downloads app</string>
+	<string name="no_app_for_link">No app on this device opens this link</string>
+	<string name="no_settings_page">This device doesn’t have that settings page</string>
+	<string name="cleared">Cleared</string>
+	<string name="no_release">No Loltab release found on GitHub</string>
+	<string name="stopped_last_time">Loltab stopped unexpectedly last time. Sorry about that!</string>
+</resources>

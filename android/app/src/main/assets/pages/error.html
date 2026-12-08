@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Can’t open the page – Loltab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="center">
+	<div class="card">
+		<span id="icon"></span>
+		<h1 class="display">Can’t open this page</h1>
+		<p id="why">Check the internet connection, or the address.</p>
+		<div class="addr" id="addr"></div>
+		<div class="rule" id="detail"></div>
+		<div class="actions">
+			<button class="btn primary" id="retry">Try again</button>
+			<button class="btn" id="home">Loltab Home</button>
+		</div>
+	</div>
+</div>
+<script src="app.js"></script>
+<script>
+(function () {
+	'use strict';
+	var L = window.Loltab;
+	var q = new URLSearchParams(location.search);
+	var url = q.get('u') || '';
+	var err = q.get('e') || '';
+	document.getElementById('icon').innerHTML = L.icon('globe', 'big');
+	document.getElementById('addr').textContent = url;
+	document.getElementById('detail').textContent = err;
+	if (/NAME_NOT_RESOLVED/.test(err)) document.getElementById('why').textContent = 'That address doesn’t exist, or there’s no internet connection.';
+	else if (/CERT|certificate/i.test(err)) document.getElementById('why').textContent = 'The site’s security certificate isn’t valid, so Loltab didn’t open it.';
+	else if (/TIMED_OUT|CONNECTION/.test(err)) document.getElementById('why').textContent = 'The site didn’t answer. It may be down, or the connection is slow.';
+	document.getElementById('retry').addEventListener('click', function () { if (url) location.replace(url); });
+	document.getElementById('home').addEventListener('click', function () { L.call('go', { input: 'loltab://home' }); });
+	L.call('state').then(function (s) {
+		L.applyTheme(s.prefs.theme);
+		if (s.tv) document.getElementById('retry').focus();
+	});
+})();
+</script>
+</body>
+</html>

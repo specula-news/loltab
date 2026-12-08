@@ -1,0 +1,108 @@
+package app.loltab.browser
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.WebSettings
+
+/** Loltab's own pages (Home, Settings, History…), served from the app's assets. */
+object Internal {
+	private const val BASE = "https://${Blocker.ASSET_HOST}/assets/pages/"
+	val PAGES = listOf("home", "settings", "history", "blocked", "error")
+
+	fun url(page: String): String = "$BASE$page.html"
+
+	/** "loltab://settings#adblock" → the real address; null for anything else. */
+	fun resolve(input: String): String? {
+		val s = input.trim()
+		if (!s.startsWith("loltab:", ignoreCase = true)) return null
+		val rest = s.substringAfter(':').trimStart('/')
+		val page = rest.substringBefore('#').substringBefore('?').lowercase().ifEmpty { "home" }
+		if (page !in PAGES) return url("home")
+		val hash = if (rest.contains('#')) "#" + rest.substringAfter('#') else ""
+		return url(page) + hash
+	}
+
+	/** The page name ("home") for one of Loltab's own addresses, else null. */
+	fun pageOf(url: String?): String? {
+		if (url == null || !url.startsWith(BASE)) return null
+		return url.removePrefix(BASE).substringBefore('.').substringBefore('?')
+	}
+
+	/** What the address bar shows for Loltab's pages. */
+	fun display(url: String): String? {
+		val page = pageOf(url) ?: return null
+		return when (page) {
+			"home" -> ""
+			"blocked" -> Uri.parse(url).getQueryParameter("u") ?: "loltab://blocked"
+			"error" -> Uri.parse(url).getQueryParameter("u") ?: "loltab://error"
+			else -> "loltab://$page"
+		}
+	}
+}
+
+/** The browser's identity: Chrome on Android, or Chrome on a desktop for "desktop sites". */
+object UserAgents {
+	@Volatile
+	private var base: String? = null
+
+	private fun base(context: Context): String {
+		base?.let { return it }
+		val ua = try {
+			WebSettings.getDefaultUserAgent(context)
+		} catch (e: Exception) {
+			"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+		}
+		base = ua
+		return ua
+	}
+
+	/** Chrome's own phone identity: without "; wv" and "Version/4.0", which mark an app's WebView. */
+	fun mobile(context: Context): String = base(context)
+		.replace("; wv)", ")")
+		.replace(Regex(" Build/[^;)]+"), "")
+		.replace(Regex("Version/\\d+(\\.\\d+)* "), "")
+
+	fun desktop(context: Context): String {
+		val chrome = Regex("Chrome/([\\d.]+)").find(base(context))?.groupValues?.get(1) ?: "120.0.0.0"
+		val major = chrome.substringBefore('.')
+		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+	}
+}
+
+/** The scripts Loltab adds to pages before their own scripts run (assets/content/). */
+object Scripts {
+	val YOUTUBE_ORIGINS = setOf(
+		"https://www.youtube.com",
+		"https://youtube.com",
+		"https://m.youtube.com",
+		"https://music.youtube.com",
+		"https://www.youtube-nocookie.com",
+	)
+
+	private var pageSource: String? = null
+	private var youtubeSource: String? = null
+	private var pageBuilt: Pair<Int, String>? = null
+
+	private fun asset(context: Context, name: String): String =
+		context.assets.open("content/$name").bufferedReader().use { it.readText() }
+
+	/** For every page and frame: element hiding and the link to Loltab. */
+	@Synchronized
+	fun page(context: Context): String {
+		val gen = Blocker.generation
+		pageBuilt?.let { (g, s) -> if (g == gen) return s }
+		val src = pageSource ?: asset(context, "loltab.js").also { pageSource = it }
+		val s = src.replace("/*GENERIC*/[]", Blocker.genericJson)
+		pageBuilt = Pair(gen, s)
+		return s
+	}
+
+	/** For YouTube: ad removal and SponsorBlock. */
+	@Synchronized
+	fun youtube(context: Context): String = youtubeSource ?: asset(context, "youtube.js").also { youtubeSource = it }
+
+	fun isYouTube(url: String): Boolean {
+		val host = Uri.parse(url).host ?: return false
+		return host == "youtube.com" || host.endsWith(".youtube.com") || host == "www.youtube-nocookie.com"
+	}
+}

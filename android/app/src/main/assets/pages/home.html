@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loltab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+	<img class="logo" src="icon.svg" alt="">
+	<div class="brand">Lol<span>tab</span></div>
+	<div class="spacer"></div>
+	<div class="clock" id="clock"></div>
+</header>
+<main>
+	<section class="hero">
+		<h1 class="display" id="greet">Hello</h1>
+		<p id="sub">Ad-free browsing, in the Lolish look.</p>
+		<form class="search" id="search" autocomplete="off">
+			<span id="searchIcon"></span>
+			<input id="q" type="text" placeholder="Search or type a web address" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+			<button class="btn primary" type="submit">Go</button>
+		</form>
+	</section>
+
+	<div class="banner hidden" id="update">
+		<div class="grow"><b id="updateTitle">A new Loltab is ready</b><small id="updateNote"></small></div>
+		<button class="btn primary" id="updateBtn">Install</button>
+	</div>
+
+	<div class="row-title"><span>Your sites</span><span class="grow"></span><button class="btn small" id="edit">Edit</button></div>
+	<div class="tiles" id="tiles"></div>
+
+	<div class="row-title"><span>Loltab Shield</span></div>
+	<div class="stats" id="stats"></div>
+</main>
+<script src="app.js"></script>
+<script>
+(function () {
+	'use strict';
+	var L = window.Loltab;
+	var state = null;
+	var editing = false;
+	document.getElementById('searchIcon').innerHTML = L.icon('search');
+	L.startClock(document.getElementById('clock'));
+
+	function greet() {
+		var h = new Date().getHours();
+		return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+	}
+
+	function render() {
+		var p = state.prefs;
+		L.applyTheme(p.theme);
+		document.getElementById('clock').classList.toggle('hidden', p.clock === false);
+		document.getElementById('greet').textContent = greet();
+		var st = state.stats;
+		var engine = (state.engines.filter(function (e) { return e.id === p.search; })[0] || { name: 'Google' }).name;
+		document.getElementById('q').placeholder = 'Search ' + engine + ' or type a web address';
+		var sub = document.getElementById('sub');
+		sub.innerHTML = '';
+		if (st.blocked > 0) {
+			sub.appendChild(document.createTextNode('Ad-free browsing: '));
+			sub.appendChild(L.el('b', { text: L.num(st.blocked) }));
+			sub.appendChild(document.createTextNode(' ads and trackers blocked so far.'));
+		} else sub.textContent = 'Ad-free browsing, in the Lolish look.';
+		renderTiles();
+		renderStats();
+		renderUpdate(state.update);
+	}
+
+	function renderTiles() {
+		var box = document.getElementById('tiles');
+		box.innerHTML = '';
+		box.parentNode.classList.toggle('editing', editing);
+		document.body.classList.toggle('editing', editing);
+		var favs = state.favorites || [];
+		favs.forEach(function (f, i) {
+			var host = L.hostOf(f.url);
+			var letter = (f.title || host || '?').trim().charAt(0).toUpperCase();
+			var ico = L.el('div', { class: 'ico' });
+			ico.style.background = L.letterColor(host);
+			ico.textContent = letter;
+			var img = new Image();
+			img.onload = function () {
+				ico.textContent = '';
+				ico.style.background = 'var(--surface2)';
+				ico.appendChild(img);
+			};
+			img.src = '/icons/' + encodeURIComponent(host.indexOf('.') >= 0 ? new URL(f.url).hostname : host) + '.png';
+			var tools = L.el('div', { class: 'tools' }, [
+				L.el('button', { title: 'Move left', text: '‹', onclick: function (e) { e.stopPropagation(); fav('favorites.move', { url: f.url, by: -1 }); } }),
+				L.el('button', { title: 'Rename', html: '✎', onclick: function (e) { e.stopPropagation(); var t = prompt('Name', f.title); if (t) fav('favorites.rename', { url: f.url, title: t }); } }),
+				L.el('button', { class: 'x', title: 'Remove', text: '✕', onclick: function (e) { e.stopPropagation(); fav('favorites.remove', { url: f.url }); } }),
+				L.el('button', { title: 'Move right', text: '›', onclick: function (e) { e.stopPropagation(); fav('favorites.move', { url: f.url, by: 1 }); } }),
+			]);
+			var tile = L.el('a', { class: 'tile', href: f.url, 'data-index': i, onclick: function (e) {
+				e.preventDefault();
+				if (editing) return;
+				L.call('open', { url: f.url });
+			} }, [ico, L.el('div', { class: 'name', text: f.title || host }), tools]);
+			box.appendChild(tile);
+		});
+		box.appendChild(L.el('button', { class: 'tile add', onclick: addSite }, [
+			L.el('div', { class: 'ico', html: L.icon('add') }),
+			L.el('div', { class: 'name', text: 'Add a site' }),
+		]));
+		var addIco = box.lastChild.querySelector('.ico svg');
+		if (addIco) addIco.setAttribute('style', 'width:28px;height:28px;fill:currentColor');
+	}
+
+	function fav(method, args) {
+		L.call(method, args).then(function (list) {
+			state.favorites = list;
+			renderTiles();
+		});
+	}
+
+	function addSite() {
+		var url = prompt('Address of the site (for example svtplay.se)');
+		if (!url) return;
+		url = url.trim();
+		if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+		var name = prompt('Name on the tile', L.hostOf(url).split('.')[0].replace(/^./, function (c) { return c.toUpperCase(); }));
+		fav('favorites.add', { url: url, title: name || L.hostOf(url) });
+	}
+
+	function chip(value, label, cls) {
+		return L.el('div', { class: 'chip ' + (cls || '') }, [L.el('b', { text: value }), L.el('span', { text: label })]);
+	}
+
+	function renderStats() {
+		var st = state.stats;
+		var box = document.getElementById('stats');
+		box.innerHTML = '';
+		box.appendChild(chip(L.num(st.blockedToday), 'ads & trackers blocked today', 'accent'));
+		box.appendChild(chip(L.num(st.blocked), 'blocked in all'));
+		box.appendChild(chip(L.num(st.ytAds), 'YouTube videos without ads'));
+		box.appendChild(chip(L.num(st.sponsors), 'sponsors & intros skipped', 'green'));
+		box.appendChild(chip(L.duration(st.savedSeconds), 'time saved by skipping'));
+		box.appendChild(chip(L.num(st.popups), 'pop-ups stopped'));
+	}
+
+	function renderUpdate(u) {
+		var b = document.getElementById('update');
+		if (!u || !u.newer) {
+			b.classList.add('hidden');
+			return;
+		}
+		b.classList.remove('hidden');
+		document.getElementById('updateTitle').textContent = 'Loltab ' + u.latest + ' is ready';
+		document.getElementById('updateNote').textContent = (u.notes || '').split('\n')[0];
+	}
+
+	document.getElementById('updateBtn').addEventListener('click', function () {
+		var btn = this;
+		btn.disabled = true;
+		btn.textContent = 'Downloading…';
+		L.call('update.install').catch(function (e) {
+			btn.disabled = false;
+			if (e.message === 'permission') {
+				btn.textContent = 'Allow installs';
+				L.call('installPermission');
+			} else btn.textContent = 'Try again';
+		});
+	});
+	L.on('download', function (d) {
+		var btn = document.getElementById('updateBtn');
+		btn.textContent = d.installing ? 'Installing…' : 'Downloading ' + d.percent + '%';
+	});
+	L.on('update', function (u) { renderUpdate(u); });
+
+	document.getElementById('edit').addEventListener('click', function () {
+		editing = !editing;
+		this.textContent = editing ? 'Done' : 'Edit';
+		renderTiles();
+	});
+
+	document.getElementById('search').addEventListener('submit', function (e) {
+		e.preventDefault();
+		var q = document.getElementById('q');
+		if (!q.value.trim()) return;
+		q.blur();
+		L.call('go', { input: q.value });
+	});
+
+	L.call('state').then(function (s) {
+		state = s;
+		render();
+		// On a TV, start on the search box; on a phone, don't pop the keyboard up.
+		if (s.tv) document.getElementById('q').focus();
+	}).catch(function () {
+		document.getElementById('sub').textContent = 'Open this page in Loltab.';
+	});
+	// Fresh numbers when you come back to this tab.
+	document.addEventListener('visibilitychange', function () {
+		if (document.visibilityState === 'visible' && state) L.call('stats').then(function (st) {
+			state.stats = st;
+			renderStats();
+		});
+	});
+})();
+</script>
+</body>
+</html>

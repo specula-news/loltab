@@ -1,0 +1,1382 @@
+package app.loltab.browser
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.app.SearchManager
+import android.app.UiModeManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebStorage
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import app.loltab.browser.filters.FilterLists
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+
+/** Loltab's window: the toolbar, the tabs and the panels on top of them. */
+class MainActivity : ComponentActivity() {
+	val prefs: Prefs get() = LoltabApp.prefs
+	var palette: Palette = Palette.AMBER
+		private set
+	private lateinit var ui: Ui
+	private var isTv = false
+	private var hasTouch = true
+	private val main = Handler(Looper.getMainLooper())
+
+	// Views
+	private lateinit var root: FrameLayout
+	private lateinit var column: LinearLayout
+	private lateinit var topBar: LinearLayout
+	private lateinit var progressLine: ProgressLine
+	private lateinit var content: FrameLayout
+	private lateinit var cursor: RemoteCursor
+	private lateinit var backBtn: ImageView
+	private lateinit var forwardBtn: ImageView
+	private lateinit var reloadBtn: ImageView
+	private lateinit var addressBox: LinearLayout
+	private lateinit var siteIcon: ImageView
+	private lateinit var address: EditText
+	private lateinit var shieldIcon: ImageView
+	private lateinit var shieldCount: TextView
+	private lateinit var tabsCount: TextView
+	private var suggestions: LinearLayout? = null
+	private var panel: View? = null
+	private var toastView: TextView? = null
+	private var narrow = false
+
+	// Tabs
+	private val tabs = ArrayList<Tab>()
+	var current: Tab? = null
+		private set
+	private var nextTabId = 0
+
+	// Full-screen video
+	private var customView: View? = null
+	private var customCallback: WebChromeClient.CustomViewCallback? = null
+	private var fullscreenHolder: FrameLayout? = null
+	private var orientationBeforeFullscreen = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+	// Files and downloads
+	private var fileCallback: ValueCallback<Array<Uri>>? = null
+	private var pendingDownload: (() -> Unit)? = null
+	private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+		fileCallback = null
+	}
+	private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+		val d = pendingDownload
+		pendingDownload = null
+		if (granted) d?.invoke() else toast(getString(R.string.download_needs_permission))
+	}
+
+	@Volatile
+	private var updateInfo: JSONObject? = null
+	private var lastBack = 0L
+	private var blockedUiPending = false
+
+	// ── Start ────────────────────────────────────────────────────────────────────────────────
+	override fun onCreate(savedInstanceState: Bundle?) {
+		super.onCreate(savedInstanceState)
+		isTv = detectTv()
+		hasTouch = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+		palette = Palette.of(prefs.string(Prefs.KEY_THEME))
+		ui = Ui(this, palette, prefs.int(Prefs.KEY_UI_SCALE).coerceIn(70, 160) / 100f)
+
+		val crash = LoltabApp.takeLastCrash(this)
+		buildViews()
+		applyOrientation()
+		prefs.onChange { key -> runOnUiThread { onPrefChanged(key) } }
+		Blocker.onRebuilt { runOnUiThread { tabs.forEach { it.refreshScripts() } } }
+
+		onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+			override fun handleOnBackPressed() = onBack()
+		})
+
+		val restored = restoreSession()
+		val fromIntent = handleIntent(intent)
+		if (!restored && !fromIntent) newTab(homeUrl(), foreground = true)
+		if (crash != null) toast(getString(R.string.stopped_last_time))
+
+		if (prefs.bool(Prefs.KEY_AUTO_UPDATE) && System.currentTimeMillis() - prefs.long(Prefs.KEY_LAST_UPDATE_CHECK) > 20 * 3600_000L) {
+			Thread {
+				try {
+					checkForUpdate(force = false)
+				} catch (e: Exception) {
+					// offline: try another day
+				}
+			}.start()
+		}
+	}
+
+	override fun onNewIntent(intent: Intent) {
+		super.onNewIntent(intent)
+		handleIntent(intent)
+	}
+
+	override fun onResume() {
+		super.onResume()
+		current?.webView?.onResume()
+		if (customView != null) enterImmersive()
+	}
+
+	override fun onPause() {
+		current?.webView?.onPause()
+		saveSession()
+		Stats.save()
+		CookieManager.getInstance().flush()
+		super.onPause()
+	}
+
+	override fun onDestroy() {
+		for (t in tabs) t.destroy()
+		tabs.clear()
+		super.onDestroy()
+	}
+
+	private fun detectTv(): Boolean {
+		val m = getSystemService(UI_MODE_SERVICE) as? UiModeManager
+		return m?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+			packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+	}
+
+	fun desktopByDefault(): Boolean = when (prefs.string(Prefs.KEY_DESKTOP)) {
+		"on" -> true
+		"off" -> false
+		else -> isTv
+	}
+
+	private fun cursorActive(): Boolean = when (prefs.string(Prefs.KEY_CURSOR)) {
+		"on" -> true
+		"off" -> false
+		else -> isTv || !hasTouch
+	}
+
+	fun homeUrl(): String = prefs.string(Prefs.KEY_HOME_PAGE).trim().ifEmpty { Internal.url("home") }
+
+	// ── Views ────────────────────────────────────────────────────────────────────────────────
+	private fun buildViews() {
+		root = FrameLayout(this)
+		root.setBackgroundColor(palette.bar)
+		setContentView(root)
+		column = LinearLayout(this)
+		column.orientation = LinearLayout.VERTICAL
+		root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		topBar = buildTopBar()
+		column.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(56)))
+		progressLine = ProgressLine()
+		column.addView(progressLine, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(2)))
+		content = FrameLayout(this)
+		content.setBackgroundColor(palette.bg)
+		column.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+		cursor = RemoteCursor(this, ui)
+		cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
+		content.addView(cursor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		applySystemBars()
+
+		// Phones draw behind the status and navigation bars (Android 15+): keep clear of them and
+		// of the keyboard.
+		root.setOnApplyWindowInsetsListener { v, insets ->
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+				val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+				val ime = insets.getInsets(WindowInsets.Type.ime())
+				v.setPadding(bars.left, bars.top, bars.right, max(bars.bottom, ime.bottom))
+				WindowInsets.CONSUMED
+			} else {
+				@Suppress("DEPRECATION")
+				v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+				@Suppress("DEPRECATION")
+				insets.consumeSystemWindowInsets()
+			}
+		}
+	}
+
+	private fun buildTopBar(): LinearLayout {
+		val bar = LinearLayout(this)
+		bar.orientation = LinearLayout.HORIZONTAL
+		bar.gravity = Gravity.CENTER_VERTICAL
+		bar.setBackgroundColor(palette.bar)
+		bar.setPadding(ui.dp(8), ui.dp(6), ui.dp(6), ui.dp(6))
+		val widthDp = resources.configuration.screenWidthDp / ui.scale
+		narrow = widthDp < 560
+
+		val logo = ImageView(this)
+		logo.setImageResource(R.drawable.ic_launcher)
+		logo.contentDescription = getString(R.string.home)
+		logo.background = ui.focusBg(Color.TRANSPARENT, 12f, Color.TRANSPARENT)
+		logo.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3))
+		logo.isFocusable = true
+		logo.isClickable = true
+		logo.setOnClickListener { go(homeUrl()) }
+		bar.addView(logo, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)))
+
+		backBtn = ui.iconButton(R.drawable.ic_back, getString(R.string.back)) { goBack() }
+		forwardBtn = ui.iconButton(R.drawable.ic_forward, getString(R.string.forward)) { current?.webView?.goForward() }
+		reloadBtn = ui.iconButton(R.drawable.ic_refresh, getString(R.string.reload)) { reloadOrStop() }
+		val btn = LinearLayout.LayoutParams(ui.dp(42), ui.dp(42))
+		bar.addView(backBtn, LinearLayout.LayoutParams(btn))
+		if (!narrow) bar.addView(forwardBtn, LinearLayout.LayoutParams(btn))
+		bar.addView(reloadBtn, LinearLayout.LayoutParams(btn))
+
+		// The address pill: site icon, address, Shield.
+		addressBox = LinearLayout(this)
+		addressBox.orientation = LinearLayout.HORIZONTAL
+		addressBox.gravity = Gravity.CENTER_VERTICAL
+		addressBox.background = ui.rounded(palette.surface, 22f, ui.dp(1), palette.border)
+		addressBox.setPadding(ui.dp(12), 0, ui.dp(4), 0)
+		siteIcon = ImageView(this)
+		siteIcon.imageTintList = ColorStateList.valueOf(palette.text3)
+		addressBox.addView(siteIcon, LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)))
+		address = EditText(this)
+		address.background = null
+		address.isSingleLine = true
+		address.maxLines = 1
+		address.setTextColor(palette.text)
+		address.setHintTextColor(palette.text3)
+		address.hint = getString(R.string.address_hint)
+		address.textSize = ui.sp(15f)
+		address.typeface = ui.sans
+		address.ellipsize = TextUtils.TruncateAt.END
+		address.setSelectAllOnFocus(true)
+		address.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+		address.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+		address.setPadding(ui.dp(8), 0, ui.dp(4), 0)
+		address.highlightColor = ui.withAlpha(palette.accent, 0.35f)
+		address.setOnFocusChangeListener { _, has -> onAddressFocus(has) }
+		address.setOnEditorActionListener { _, action, event ->
+			if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_SEARCH ||
+				event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+			) {
+				submitAddress()
+				true
+			} else false
+		}
+		address.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				if (address.hasFocus()) showSuggestions(s?.toString() ?: "")
+			}
+		})
+		addressBox.addView(address, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+		val shield = LinearLayout(this)
+		shield.orientation = LinearLayout.HORIZONTAL
+		shield.gravity = Gravity.CENTER_VERTICAL
+		shield.background = ui.focusBg(Color.TRANSPARENT, 16f)
+		shield.setPadding(ui.dp(8), ui.dp(6), ui.dp(10), ui.dp(6))
+		shield.isFocusable = true
+		shield.isClickable = true
+		shield.contentDescription = getString(R.string.shield)
+		shield.setOnClickListener { showShield() }
+		shieldIcon = ImageView(this)
+		shieldIcon.setImageResource(R.drawable.ic_shield)
+		shieldIcon.imageTintList = ColorStateList.valueOf(palette.accent)
+		shield.addView(shieldIcon, LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)))
+		shieldCount = ui.text("", 12f, palette.accent, ui.sansBold)
+		val scp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+		scp.marginStart = ui.dp(4)
+		shield.addView(shieldCount, scp)
+		addressBox.addView(shield, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(34)))
+
+		val ap = LinearLayout.LayoutParams(0, ui.dp(42), 1f)
+		ap.marginStart = ui.dp(6)
+		ap.marginEnd = ui.dp(4)
+		bar.addView(addressBox, ap)
+
+		// Tabs: a rounded square with the number of tabs, like other browsers.
+		val tabsBtn = FrameLayout(this)
+		tabsBtn.background = ui.focusBg(Color.TRANSPARENT, 12f)
+		tabsBtn.isFocusable = true
+		tabsBtn.isClickable = true
+		tabsBtn.contentDescription = getString(R.string.tabs)
+		tabsBtn.setOnClickListener { showTabs() }
+		tabsCount = ui.text("1", 12f, palette.text2, ui.sansBold)
+		tabsCount.gravity = Gravity.CENTER
+		tabsCount.background = ui.rounded(Color.TRANSPARENT, 6f, ui.dp(2), palette.text2)
+		tabsBtn.addView(tabsCount, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
+		tabsBtn.setOnFocusChangeListener { _, has ->
+			val c = if (has) palette.accent else palette.text2
+			tabsCount.setTextColor(c)
+			tabsCount.background = ui.rounded(Color.TRANSPARENT, 6f, ui.dp(2), c)
+		}
+		bar.addView(tabsBtn, LinearLayout.LayoutParams(btn))
+		bar.addView(ui.iconButton(R.drawable.ic_more, getString(R.string.menu)) { showMenu() }, LinearLayout.LayoutParams(btn))
+		return bar
+	}
+
+	/** The thin loading line under the toolbar. */
+	private inner class ProgressLine : View(this@MainActivity) {
+		var value = 100
+			set(v) {
+				field = v
+				invalidate()
+			}
+		private val paint = Paint()
+
+		override fun onDraw(canvas: Canvas) {
+			if (value >= 100) return
+			paint.color = palette.accent
+			canvas.drawRect(0f, 0f, width * max(value, 8) / 100f, height.toFloat(), paint)
+		}
+	}
+
+	@Suppress("DEPRECATION")
+	private fun applySystemBars() {
+		if (Build.VERSION.SDK_INT < 35) {
+			window.statusBarColor = palette.bar
+			window.navigationBarColor = palette.bar
+		}
+	}
+
+	/** Theme or size changed in Settings: redraw the toolbar (tabs stay as they are). */
+	private fun restyle() {
+		palette = Palette.of(prefs.string(Prefs.KEY_THEME))
+		ui.palette = palette
+		ui.scale = prefs.int(Prefs.KEY_UI_SCALE).coerceIn(70, 160) / 100f
+		closePanels()
+		root.setBackgroundColor(palette.bar)
+		content.setBackgroundColor(palette.bg)
+		column.removeView(topBar)
+		topBar = buildTopBar()
+		column.addView(topBar, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(56)))
+		progressLine.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(2))
+		cursor.applyPalette()
+		toastView?.let { root.removeView(it) }
+		toastView = null
+		applySystemBars()
+		for (t in tabs) t.webView.setBackgroundColor(palette.bg)
+		refreshChrome()
+	}
+
+	// ── Address bar ──────────────────────────────────────────────────────────────────────────
+	private fun onAddressFocus(has: Boolean) {
+		addressBox.background = ui.rounded(palette.surface, 22f, ui.dp(if (has) 2 else 1), if (has) palette.accent else palette.border)
+		if (has) {
+			val t = current
+			val full = t?.let { Internal.display(it.url) ?: it.url } ?: ""
+			address.setText(full)
+			address.selectAll()
+			if (!isTv) showKeyboard()
+		} else {
+			hideSuggestions()
+			refreshAddress()
+		}
+	}
+
+	private fun showKeyboard() {
+		address.post {
+			val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+			imm.showSoftInput(address, InputMethodManager.SHOW_IMPLICIT)
+		}
+	}
+
+	private fun hideKeyboard() {
+		val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+		imm.hideSoftInputFromWindow(address.windowToken, 0)
+	}
+
+	fun focusAddress() {
+		closePanels()
+		address.requestFocus()
+	}
+
+	private fun submitAddress() {
+		val text = address.text.toString()
+		hideKeyboard()
+		hideSuggestions()
+		go(text)
+		current?.webView?.requestFocus()
+	}
+
+	private fun refreshAddress() {
+		if (address.hasFocus()) return
+		val t = current ?: return
+		val shown = Internal.display(t.url) ?: prettyUrl(t.url)
+		address.setText(shown)
+		val uri = Uri.parse(t.url)
+		siteIcon.setImageResource(
+			when {
+				t.isInternal && Internal.pageOf(t.url) == "home" -> R.drawable.ic_search
+				t.isInternal -> R.drawable.ic_info
+				uri.scheme == "https" -> R.drawable.ic_lock
+				t.url.isEmpty() -> R.drawable.ic_search
+				else -> R.drawable.ic_info
+			}
+		)
+	}
+
+	private fun prettyUrl(url: String): String {
+		if (!url.startsWith("http")) return url
+		val u = Uri.parse(url)
+		val host = (u.host ?: return url).removePrefix("www.")
+		return host
+	}
+
+	private fun showSuggestions(text: String) {
+		val q = text.trim()
+		if (q.isEmpty() || current?.let { (Internal.display(it.url) ?: it.url) == text } == true) {
+			hideSuggestions()
+			return
+		}
+		val box = suggestions ?: LinearLayout(this).also { s ->
+			s.orientation = LinearLayout.VERTICAL
+			s.background = ui.rounded(palette.surface, 16f, ui.dp(1), palette.border)
+			s.elevation = ui.dp(8).toFloat()
+			s.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+			val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+			lp.topMargin = topBar.bottom + root.paddingTop - ui.dp(2)
+			lp.leftMargin = ui.dp(10)
+			lp.rightMargin = ui.dp(10)
+			root.addView(s, lp)
+			suggestions = s
+		}
+		box.removeAllViews()
+		val first = toUrl(q)
+		val isSearch = first == searchUrl(q)
+		box.addView(suggestionRow(if (isSearch) R.drawable.ic_search else R.drawable.ic_globe,
+			if (isSearch) getString(R.string.search_for, engineName(), q) else q, if (isSearch) null else first) { submitAddress() })
+		for ((url, title) in Store.suggest(q, 6)) {
+			box.addView(suggestionRow(R.drawable.ic_history, title.ifBlank { prettyUrl(url) }, url) {
+				hideKeyboard()
+				hideSuggestions()
+				go(url)
+				current?.webView?.requestFocus()
+			})
+		}
+	}
+
+	private fun suggestionRow(icon: Int, title: String, url: String?, onClick: () -> Unit): View {
+		val row = LinearLayout(this)
+		row.orientation = LinearLayout.HORIZONTAL
+		row.gravity = Gravity.CENTER_VERTICAL
+		row.background = ui.focusBg(Color.TRANSPARENT, 12f)
+		row.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
+		row.isFocusable = true
+		row.isClickable = true
+		row.setOnClickListener { onClick() }
+		val i = ImageView(this)
+		i.setImageResource(icon)
+		i.imageTintList = ColorStateList.valueOf(palette.text2)
+		row.addView(i, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)))
+		val texts = LinearLayout(this)
+		texts.orientation = LinearLayout.VERTICAL
+		val t = ui.text(title, 15f)
+		t.isSingleLine = true
+		t.ellipsize = TextUtils.TruncateAt.END
+		texts.addView(t)
+		if (url != null) {
+			val u = ui.text(url.removePrefix("https://").removePrefix("http://"), 12f, palette.text3)
+			u.isSingleLine = true
+			u.ellipsize = TextUtils.TruncateAt.END
+			val up = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+			up.topMargin = ui.dp(3)
+			texts.addView(u, up)
+		}
+		val tp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+		tp.marginStart = ui.dp(14)
+		row.addView(texts, tp)
+		return row
+	}
+
+	private fun hideSuggestions() {
+		suggestions?.let { root.removeView(it) }
+		suggestions = null
+	}
+
+	// ── Navigation ───────────────────────────────────────────────────────────────────────────
+	private val searchEngines = linkedMapOf(
+		"google" to Pair("Google", "https://www.google.com/search?q=%s"),
+		"duckduckgo" to Pair("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+		"brave" to Pair("Brave Search", "https://search.brave.com/search?q=%s"),
+		"startpage" to Pair("Startpage", "https://www.startpage.com/do/search?q=%s"),
+		"bing" to Pair("Bing", "https://www.bing.com/search?q=%s"),
+		"ecosia" to Pair("Ecosia", "https://www.ecosia.org/search?q=%s"),
+	)
+
+	private fun engineName(): String = (searchEngines[prefs.string(Prefs.KEY_SEARCH)] ?: searchEngines.getValue("google")).first
+
+	private fun searchUrl(q: String): String {
+		val template = (searchEngines[prefs.string(Prefs.KEY_SEARCH)] ?: searchEngines.getValue("google")).second
+		return template.replace("%s", Uri.encode(q.trim()))
+	}
+
+	private val hostLike = Regex("^(localhost|[\\p{L}\\d-]+(\\.[\\p{L}\\d-]+)*\\.[\\p{L}]{2,}|\\d{1,3}(\\.\\d{1,3}){3}|\\[[0-9a-fA-F:]+])(:\\d{1,5})?([/?#].*)?$")
+	private val localLike = Regex("^(localhost|\\d{1,3}(\\.\\d{1,3}){3}|\\[[0-9a-fA-F:]+])(:\\d{1,5})?([/?#].*)?$")
+
+	/** What the address bar's text means: one of Loltab's pages, an address or a search. */
+	fun toUrl(input: String): String? {
+		val s = input.trim()
+		if (s.isEmpty()) return null
+		Internal.resolve(s)?.let { return it }
+		val lower = s.lowercase()
+		if (lower.startsWith("http://") || lower.startsWith("https://")) return s
+		if (lower == "about:blank") return s
+		if (!s.contains(' ') && hostLike.matches(s)) return (if (localLike.matches(s)) "http://" else "https://") + s
+		return searchUrl(s)
+	}
+
+	fun go(input: String, tab: Tab? = current) {
+		val url = toUrl(input) ?: return
+		val t = tab ?: newTab(null, foreground = true)
+		closePanels()
+		t.load(url)
+		if (t === current) refreshChrome()
+	}
+
+	private fun goBack() {
+		val t = current ?: return
+		if (t.webView.canGoBack()) t.webView.goBack() else if (t.parent != null || t.openedByPage) closeTab(t)
+	}
+
+	private fun reloadOrStop() {
+		val t = current ?: return
+		if (t.progress < 100) t.webView.stopLoading() else if (!t.isLoaded) t.ensureLoaded() else t.webView.reload()
+	}
+
+	// ── Tabs ─────────────────────────────────────────────────────────────────────────────────
+	fun newTab(url: String?, foreground: Boolean, parent: Tab? = null, openedByPage: Boolean = false): Tab {
+		val t = Tab(this, ++nextTabId, parent, openedByPage)
+		val at = if (parent != null) tabs.indexOf(parent) + 1 else tabs.size
+		tabs.add(at.coerceIn(0, tabs.size), t)
+		if (url != null) t.load(url)
+		if (foreground) switchTo(t) else refreshChrome()
+		// Keep it reasonable on small TV boxes.
+		while (tabs.size > MAX_TABS) {
+			val old = tabs.firstOrNull { it !== current && it !== t } ?: break
+			closeTab(old)
+		}
+		return t
+	}
+
+	fun switchTo(t: Tab) {
+		val old = current
+		if (old === t && t.webView.parent === content) return
+		if (old != null && old !== t) {
+			old.webView.onPause()
+			content.removeView(old.webView)
+		}
+		current = t
+		(t.webView.parent as? ViewGroup)?.removeView(t.webView)
+		content.addView(t.webView, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		cursor.bringToFront()
+		t.webView.onResume()
+		t.ensureLoaded()
+		refreshChrome()
+		if (!address.hasFocus()) t.webView.requestFocus()
+	}
+
+	fun closeTab(t: Tab, popupBlocked: Boolean = false) {
+		val i = tabs.indexOf(t)
+		if (i < 0) return
+		tabs.removeAt(i)
+		if (current === t) {
+			content.removeView(t.webView)
+			current = null
+			val next = t.parent?.takeIf { it in tabs } ?: tabs.getOrNull(min(i, tabs.size - 1))
+			if (next != null) switchTo(next) else newTab(homeUrl(), foreground = true)
+		}
+		for (other in tabs) if (other.parent === t) other.parent = t.parent
+		t.destroy()
+		if (popupBlocked) toast(getString(R.string.popup_blocked))
+		refreshChrome()
+	}
+
+	fun onWebViewReplaced(t: Tab) {
+		if (t === current) {
+			if (t.webView.parent == null) content.addView(t.webView, 0)
+			cursor.bringToFront()
+			t.webView.requestFocus()
+		}
+	}
+
+	// ── Keeping the toolbar up to date ───────────────────────────────────────────────────────
+	fun onTabChanged(t: Tab) {
+		if (t === current) refreshChrome()
+	}
+
+	fun onProgress(t: Tab) {
+		if (t !== current) return
+		progressLine.value = t.progress
+		reloadBtn.setImageResource(if (t.progress < 100) R.drawable.ic_close else R.drawable.ic_refresh)
+	}
+
+	/** Called from the WebView's request threads: updates the Shield count at most 4 times a second. */
+	fun onBlockedCountChanged(t: Tab) {
+		if (t !== current || blockedUiPending) return
+		blockedUiPending = true
+		main.postDelayed({
+			blockedUiPending = false
+			updateShield()
+		}, 250)
+	}
+
+	private fun refreshChrome() {
+		val t = current ?: return
+		backBtn.isEnabled = t.webView.canGoBack() || t.parent != null || t.openedByPage
+		forwardBtn.isEnabled = t.webView.canGoForward()
+		progressLine.value = if (t.isLoaded) t.progress else 100
+		reloadBtn.setImageResource(if (t.isLoaded && t.progress < 100) R.drawable.ic_close else R.drawable.ic_refresh)
+		tabsCount.text = if (tabs.size > 99) ":D" else tabs.size.toString()
+		refreshAddress()
+		updateShield()
+	}
+
+	private fun updateShield() {
+		val t = current ?: return
+		val host = t.pageHost
+		val on = !t.isInternal && Blocker.isOn(host)
+		shieldIcon.imageTintList = ColorStateList.valueOf(if (on) palette.accent else palette.text3)
+		val n = t.blocked.get()
+		shieldCount.text = if (on && n > 0) (if (n > 999) "999+" else n.toString()) else ""
+		shieldCount.visibility = if (shieldCount.text.isEmpty()) View.GONE else View.VISIBLE
+	}
+
+	// ── Panels: menu, tabs, Shield ───────────────────────────────────────────────────────────
+	private fun openPanel(view: View, lp: FrameLayout.LayoutParams, first: View?) {
+		closePanels()
+		hideSuggestions()
+		val scrim = FrameLayout(this)
+		scrim.setBackgroundColor(ui.withAlpha(Color.BLACK, 0.35f))
+		scrim.isClickable = true
+		scrim.setOnClickListener { closePanels() }
+		scrim.addView(view, lp)
+		root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		panel = scrim
+		(first ?: view).requestFocus()
+	}
+
+	fun closePanels(): Boolean {
+		val p = panel ?: return false
+		root.removeView(p)
+		panel = null
+		if (current?.webView?.hasFocus() != true && !address.hasFocus()) current?.webView?.requestFocus()
+		return true
+	}
+
+	private fun dropdown(): LinearLayout {
+		val box = LinearLayout(this)
+		box.orientation = LinearLayout.VERTICAL
+		box.background = ui.rounded(palette.surface, 18f, ui.dp(1), palette.border)
+		box.elevation = ui.dp(10).toFloat()
+		box.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+		box.isClickable = true
+		return box
+	}
+
+	private fun dropdownParams(width: Int): FrameLayout.LayoutParams {
+		val lp = FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+		lp.topMargin = topBar.bottom + root.paddingTop
+		lp.rightMargin = ui.dp(8) + root.paddingRight
+		return lp
+	}
+
+	private fun showMenu() {
+		val t = current
+		val box = dropdown()
+		val rows = ArrayList<View>()
+		fun add(icon: Int, label: String, value: String? = null, action: () -> Unit) {
+			val r = ui.menuRow(icon, label, value) {
+				closePanels()
+				action()
+			}
+			rows.add(r)
+			box.addView(r)
+		}
+		add(R.drawable.ic_add, getString(R.string.new_tab)) { newTab(homeUrl(), foreground = true) }
+		if (narrow) add(R.drawable.ic_forward, getString(R.string.forward)) { current?.webView?.goForward() }
+		if (t != null && t.url.startsWith("http")) {
+			val fav = Store.isFavorite(t.url)
+			add(R.drawable.ic_star, getString(if (fav) R.string.remove_from_home else R.string.add_to_home)) {
+				if (fav) Store.removeFavorite(t.url) else Store.addFavorite(t.title, t.url)
+				toast(getString(if (fav) R.string.removed_from_home else R.string.added_to_home))
+			}
+			if (!isTv) add(R.drawable.ic_share, getString(R.string.share)) { share(t) }
+			val desk = t.desktop ?: desktopByDefault()
+			add(R.drawable.ic_desktop, getString(R.string.desktop_site), getString(if (desk) R.string.on else R.string.off)) {
+				t.desktop = !desk
+				t.applySettings()
+				t.webView.reload()
+			}
+		}
+		if (isTv || prefs.string(Prefs.KEY_CURSOR) != "auto" || !hasTouch) {
+			add(R.drawable.ic_mouse, getString(R.string.pointer), getString(if (cursorActive()) R.string.on else R.string.off)) { toggleCursor() }
+		}
+		box.addView(ui.divider())
+		add(R.drawable.ic_history, getString(R.string.history)) { go(Internal.url("history")) }
+		add(R.drawable.ic_download, getString(R.string.downloads)) { openDownloads() }
+		add(R.drawable.ic_settings, getString(R.string.settings)) { go(Internal.url("settings")) }
+		if (isTv) add(R.drawable.ic_exit, getString(R.string.exit)) { finish() }
+		val scroll = ScrollView(this)
+		scroll.addView(box)
+		openPanel(scroll, dropdownParams(ui.dp(300)), rows.firstOrNull())
+	}
+
+	private fun showShield() {
+		val t = current ?: return
+		val box = dropdown()
+		box.setPadding(ui.dp(18), ui.dp(16), ui.dp(12), ui.dp(10))
+		val head = LinearLayout(this)
+		head.gravity = Gravity.CENTER_VERTICAL
+		val icon = ImageView(this)
+		icon.setImageResource(R.drawable.ic_shield)
+		icon.imageTintList = ColorStateList.valueOf(palette.accent)
+		head.addView(icon, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
+		val title = ui.text(getString(R.string.shield), 22f, palette.text, ui.display)
+		val tp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+		tp.marginStart = ui.dp(10)
+		head.addView(title, tp)
+		box.addView(head)
+		val host = t.pageHost
+		val stats = Stats.toJson()
+		val line1 = when {
+			t.isInternal || host == null -> getString(R.string.shield_own_page)
+			!prefs.bool(Prefs.KEY_ADBLOCK) -> getString(R.string.shield_all_off)
+			prefs.allowlisted(host) -> getString(R.string.shield_site_off, host.removePrefix("www."))
+			else -> resources.getQuantityString(R.plurals.shield_blocked_here, t.blocked.get(), t.blocked.get())
+		}
+		val l1 = ui.text(line1, 15f, palette.text)
+		l1.setPadding(0, ui.dp(12), 0, ui.dp(4))
+		box.addView(l1)
+		box.addView(ui.text(getString(R.string.shield_totals, fmt(stats.optLong("blockedToday")), fmt(stats.optLong("blocked"))), 13f, palette.text2))
+		val rows = ArrayList<View>()
+		val sp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(10))
+		box.addView(View(this), sp)
+		if (!t.isInternal && host != null && prefs.bool(Prefs.KEY_ADBLOCK)) {
+			val allowed = prefs.allowlisted(host)
+			val r = ui.menuRow(R.drawable.ic_shield, getString(R.string.block_on_site, host.removePrefix("www.")), getString(if (allowed) R.string.off else R.string.on)) {
+				closePanels()
+				prefs.setAllowlisted(host, !allowed)
+				t.webView.reload()
+				toast(getString(if (allowed) R.string.blocking_back_on else R.string.blocking_off_here))
+			}
+			rows.add(r)
+			box.addView(r)
+		}
+		val r2 = ui.menuRow(R.drawable.ic_settings, getString(R.string.adblock_settings)) {
+			closePanels()
+			go("loltab://settings#adblock")
+		}
+		rows.add(r2)
+		box.addView(r2)
+		openPanel(box, dropdownParams(ui.dp(340)), rows.firstOrNull())
+	}
+
+	private fun fmt(n: Long): String = String.format("%,d", n).replace(',', ' ')
+
+	private fun showTabs() {
+		val page = LinearLayout(this)
+		page.orientation = LinearLayout.VERTICAL
+		page.setBackgroundColor(ui.withAlpha(palette.bg, 0.97f))
+		page.setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(16))
+		page.isClickable = true
+
+		val head = LinearLayout(this)
+		head.gravity = Gravity.CENTER_VERTICAL
+		head.addView(ui.text(getString(R.string.tabs), 30f, palette.text, ui.display))
+		val count = ui.text(" ${tabs.size}", 18f, palette.accent, ui.sansBold)
+		head.addView(count)
+		head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+		val newBtn = ui.primaryButton("+  " + getString(R.string.new_tab)) {
+			closePanels()
+			newTab(homeUrl(), foreground = true)
+		}
+		head.addView(newBtn)
+		if (tabs.size > 1) {
+			val closeAll = ui.secondaryButton(getString(R.string.close_others)) {
+				closePanels()
+				val keep = current
+				for (x in tabs.toList()) if (x !== keep) closeTab(x)
+			}
+			val cp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+			cp.marginStart = ui.dp(10)
+			head.addView(closeAll, cp)
+		}
+		page.addView(head)
+
+		val scroll = ScrollView(this)
+		val list = LinearLayout(this)
+		list.orientation = LinearLayout.VERTICAL
+		scroll.addView(list)
+		val sp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+		sp.topMargin = ui.dp(16)
+		page.addView(scroll, sp)
+
+		val widthDp = resources.configuration.screenWidthDp / ui.scale
+		val cols = max(1, ((widthDp - 40) / 250).toInt())
+		var row: LinearLayout? = null
+		var focusFirst: View? = null
+		tabs.forEachIndexed { i, t ->
+			if (i % cols == 0) {
+				row = LinearLayout(this).also { r ->
+					val rp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+					rp.bottomMargin = ui.dp(12)
+					list.addView(r, rp)
+				}
+			}
+			val card = tabCard(t)
+			val cp = LinearLayout.LayoutParams(0, ui.dp(112), 1f)
+			if (i % cols != 0) cp.marginStart = ui.dp(12)
+			row?.addView(card, cp)
+			if (t === current) focusFirst = card
+		}
+		// Fill the last row so the cards keep their width.
+		val rest = (cols - tabs.size % cols) % cols
+		repeat(rest) { row?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(12) }) }
+		openPanel(page, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT), focusFirst ?: newBtn)
+	}
+
+	private fun tabCard(t: Tab): View {
+		val card = FrameLayout(this)
+		val s = android.graphics.drawable.StateListDrawable()
+		val selectedStroke = if (t === current) palette.accent else palette.border
+		s.addState(intArrayOf(android.R.attr.state_focused), ui.rounded(palette.surface2, 16f, ui.dp(3), palette.accent))
+		s.addState(intArrayOf(), ui.rounded(palette.surface, 16f, ui.dp(if (t === current) 2 else 1), selectedStroke))
+		card.background = s
+		card.isFocusable = true
+		card.isClickable = true
+		card.setOnClickListener {
+			closePanels()
+			switchTo(t)
+		}
+		val inner = LinearLayout(this)
+		inner.orientation = LinearLayout.VERTICAL
+		inner.setPadding(ui.dp(14), ui.dp(12), ui.dp(44), ui.dp(12))
+		val top = LinearLayout(this)
+		top.gravity = Gravity.CENTER_VERTICAL
+		val icon = ImageView(this)
+		val bmp = t.icon ?: t.pageHost?.let { h -> Store.iconFile(h).takeIf { it.isFile }?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }
+		if (bmp != null) icon.setImageBitmap(bmp) else {
+			icon.setImageResource(if (t.isInternal) R.drawable.ic_launcher else R.drawable.ic_globe)
+			if (!t.isInternal) icon.imageTintList = ColorStateList.valueOf(palette.text3)
+		}
+		top.addView(icon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)))
+		val host = ui.text(Internal.display(t.url)?.ifEmpty { getString(R.string.app_name) } ?: prettyUrl(t.url), 12f, palette.text3)
+		host.isSingleLine = true
+		host.ellipsize = TextUtils.TruncateAt.END
+		val hp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+		hp.marginStart = ui.dp(8)
+		top.addView(host, hp)
+		inner.addView(top)
+		val title = ui.text(t.title.ifBlank { Internal.pageOf(t.url)?.let { getString(R.string.app_name) } ?: prettyUrl(t.url) }, 15f, palette.text, ui.sansBold)
+		title.maxLines = 2
+		title.ellipsize = TextUtils.TruncateAt.END
+		val tp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+		tp.topMargin = ui.dp(10)
+		inner.addView(title, tp)
+		card.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		val close = ui.iconButton(R.drawable.ic_close, getString(R.string.close_tab)) {
+			closePanels()
+			closeTab(t)
+			if (tabs.size > 1) showTabs()
+		}
+		card.addView(close, FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.TOP or Gravity.END).apply {
+			topMargin = ui.dp(4)
+			rightMargin = ui.dp(4)
+		})
+		return card
+	}
+
+	// ── Remote control ───────────────────────────────────────────────────────────────────────
+	private fun toggleCursor() {
+		prefs.set(Prefs.KEY_CURSOR, if (cursorActive()) "off" else "on")
+		toast(getString(if (cursorActive()) R.string.pointer_on else R.string.pointer_off))
+	}
+
+	private fun onBack() {
+		if (customView != null) {
+			customCallback?.onCustomViewHidden()
+			hideFullscreen()
+			return
+		}
+		if (closePanels()) return
+		if (suggestions != null || address.hasFocus()) {
+			hideSuggestions()
+			address.clearFocus()
+			hideKeyboard()
+			current?.webView?.requestFocus()
+			return
+		}
+		val t = current ?: return finish()
+		if (t.webView.canGoBack()) {
+			t.webView.goBack()
+			return
+		}
+		if ((t.parent != null || t.openedByPage) && tabs.size > 1) {
+			closeTab(t)
+			return
+		}
+		val now = SystemClock.uptimeMillis()
+		if (now - lastBack < 2500) finish() else {
+			lastBack = now
+			toast(getString(R.string.back_again_to_leave))
+		}
+	}
+
+	private fun mediaJs(action: String) {
+		current?.webView?.evaluateJavascript(
+			"(function(a){var v=document.querySelector('video');if(!v)return;" +
+				"if(a==='toggle'){v.paused?v.play():v.pause();}else{v.currentTime=Math.max(0,v.currentTime+Number(a));}})('$action')",
+			null,
+		)
+	}
+
+	override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+		val code = event.keyCode
+		val up = event.action == KeyEvent.ACTION_UP
+		val down = event.action == KeyEvent.ACTION_DOWN
+		when (code) {
+			KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_PROG_RED -> {
+				if (up) if (panel != null) closePanels() else showMenu()
+				return true
+			}
+			KeyEvent.KEYCODE_PROG_GREEN -> {
+				if (up) focusAddress()
+				return true
+			}
+			KeyEvent.KEYCODE_PROG_YELLOW -> {
+				if (up) showTabs()
+				return true
+			}
+			KeyEvent.KEYCODE_PROG_BLUE -> {
+				if (up) toggleCursor()
+				return true
+			}
+			KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+				if (up) mediaJs("toggle")
+				return true
+			}
+			KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+				if (down) mediaJs("10")
+				return true
+			}
+			KeyEvent.KEYCODE_MEDIA_REWIND -> {
+				if (down) mediaJs("-10")
+				return true
+			}
+		}
+		// Full-screen video: OK plays and pauses, left and right jump 10 seconds.
+		if (customView != null) {
+			when (code) {
+				KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+					if (up) mediaJs("toggle")
+					return true
+				}
+				KeyEvent.KEYCODE_DPAD_LEFT -> {
+					if (down) mediaJs("-10")
+					return true
+				}
+				KeyEvent.KEYCODE_DPAD_RIGHT -> {
+					if (down) mediaJs("10")
+					return true
+				}
+			}
+			return super.dispatchKeyEvent(event)
+		}
+		if (panel != null) return super.dispatchKeyEvent(event)
+		val s = suggestions
+		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && address.hasFocus() && s != null && s.childCount > 0) {
+			s.getChildAt(0).requestFocus()
+			return true
+		}
+		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && topBar.findFocus() != null && s == null) {
+			current?.webView?.requestFocus()
+			return true
+		}
+		val t = current
+		if (t != null && !t.isInternal && cursorActive() && t.webView.hasFocus()) {
+			if (cursor.handleKey(event, t.webView) { focusAddress() }) return true
+		}
+		return super.dispatchKeyEvent(event)
+	}
+
+	// ── Full-screen video ────────────────────────────────────────────────────────────────────
+	fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
+		if (customView != null) {
+			callback.onCustomViewHidden()
+			return
+		}
+		customView = view
+		customCallback = callback
+		val holder = FrameLayout(this)
+		holder.setBackgroundColor(Color.BLACK)
+		holder.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		root.addView(holder, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		fullscreenHolder = holder
+		root.setPadding(0, 0, 0, 0)
+		enterImmersive()
+		orientationBeforeFullscreen = requestedOrientation
+		if (!isTv && prefs.string(Prefs.KEY_ORIENTATION) != "portrait") requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+		window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+		view.isFocusable = true
+		view.requestFocus()
+	}
+
+	fun hideFullscreen() {
+		val holder = fullscreenHolder ?: return
+		root.removeView(holder)
+		holder.removeAllViews()
+		fullscreenHolder = null
+		customView = null
+		customCallback = null
+		exitImmersive()
+		requestedOrientation = orientationBeforeFullscreen
+		window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+		root.requestApplyInsets()
+		current?.webView?.requestFocus()
+	}
+
+	@Suppress("DEPRECATION")
+	private fun enterImmersive() {
+		try {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+				window.decorView.windowInsetsController?.let {
+					it.hide(WindowInsets.Type.systemBars())
+					it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+				}
+			} else {
+				window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+					View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+			}
+		} catch (e: Exception) {
+			// full screen is nice to have
+		}
+	}
+
+	@Suppress("DEPRECATION")
+	private fun exitImmersive() {
+		try {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+				window.decorView.windowInsetsController?.show(WindowInsets.Type.systemBars())
+			} else {
+				window.decorView.systemUiVisibility = 0
+			}
+		} catch (e: Exception) {
+			// nothing to undo
+		}
+	}
+
+	fun applyOrientation() {
+		requestedOrientation = when (prefs.string(Prefs.KEY_ORIENTATION)) {
+			"landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+			"portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+			else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+		}
+	}
+
+	// ── Files, downloads, other apps ─────────────────────────────────────────────────────────
+	fun openFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+		fileCallback?.onReceiveValue(null)
+		fileCallback = callback
+		return try {
+			pickFiles.launch(params.createIntent())
+			true
+		} catch (e: ActivityNotFoundException) {
+			fileCallback = null
+			toast(getString(R.string.no_file_picker))
+			false
+		}
+	}
+
+	fun download(url: String, userAgent: String, contentDisposition: String?, mimeType: String?, contentLength: Long) {
+		if (!url.startsWith("http")) {
+			toast(getString(R.string.download_unsupported))
+			return
+		}
+		val start = { startDownload(url, userAgent, contentDisposition, mimeType) }
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+			checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+		) {
+			pendingDownload = start
+			storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+			return
+		}
+		start()
+	}
+
+	private fun startDownload(url: String, userAgent: String, contentDisposition: String?, mimeType: String?) {
+		try {
+			val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+			val r = DownloadManager.Request(Uri.parse(url))
+			if (mimeType != null) r.setMimeType(mimeType)
+			CookieManager.getInstance().getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
+			r.addRequestHeader("User-Agent", userAgent)
+			r.setTitle(name)
+			r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+			r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+			(getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
+			toast(getString(R.string.downloading, name))
+		} catch (e: Exception) {
+			toast(getString(R.string.download_failed, e.message ?: ""))
+		}
+	}
+
+	private fun openDownloads() {
+		try {
+			startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+		} catch (e: Exception) {
+			toast(getString(R.string.no_downloads_app))
+		}
+	}
+
+	private fun share(t: Tab) {
+		try {
+			val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t.url).putExtra(Intent.EXTRA_SUBJECT, t.title)
+			startActivity(Intent.createChooser(i, getString(R.string.share)))
+		} catch (e: Exception) {
+			toast(getString(R.string.no_app_for_link))
+		}
+	}
+
+	/** intent:, market:, mailto:… links: the app that handles them, or the page's fallback. */
+	fun openExternal(url: String, tab: Tab) {
+		if (Tab.openExternalIntent(this, url)) return
+		if (url.startsWith("intent:")) {
+			val fallback = try {
+				Intent.parseUri(url, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url")
+			} catch (e: Exception) {
+				null
+			}
+			if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+				tab.load(fallback)
+				return
+			}
+		}
+		toast(getString(R.string.no_app_for_link))
+	}
+
+	private fun handleIntent(intent: Intent?): Boolean {
+		intent ?: return false
+		val url: String? = when (intent.action) {
+			Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+			Intent.ACTION_WEB_SEARCH, Intent.ACTION_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { toUrl(it) }
+			Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
+				Regex("https?://\\S+").find(text)?.value ?: toUrl(text)
+			}
+			else -> null
+		}
+		if (url == null) return false
+		// Reuse a fresh Home tab instead of piling up empty ones.
+		val c = current
+		if (c != null && Internal.pageOf(c.url) == "home" && !c.webView.canGoBack()) c.load(url) else newTab(url, foreground = true)
+		return true
+	}
+
+	// ── Settings and data ────────────────────────────────────────────────────────────────────
+	private fun onPrefChanged(key: String) {
+		when (key) {
+			Prefs.KEY_THEME, Prefs.KEY_UI_SCALE -> restyle()
+			Prefs.KEY_TEXT_ZOOM, Prefs.KEY_THIRD_PARTY_COOKIES -> tabs.forEach { it.applySettings() }
+			Prefs.KEY_DESKTOP -> {
+				tabs.forEach { it.applySettings() }
+				current?.let { if (!it.isInternal) it.webView.reload() }
+			}
+			Prefs.KEY_LISTS -> Blocker.rebuild(downloadMissing = true)
+			Prefs.KEY_ORIENTATION -> applyOrientation()
+			Prefs.KEY_CURSOR -> {
+				if (!cursorActive()) cursor.alpha = 0f else cursor.poke()
+			}
+			Prefs.KEY_CURSOR_SPEED -> cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
+			Prefs.KEY_ADBLOCK, Prefs.KEY_ALLOW -> updateShield()
+		}
+	}
+
+	fun clearData(what: String) {
+		val all = what == "all"
+		if (all || what == "cache") current?.webView?.clearCache(true)
+		if (all || what == "cookies") {
+			CookieManager.getInstance().removeAllCookies(null)
+			CookieManager.getInstance().flush()
+			WebStorage.getInstance().deleteAllData()
+		}
+		if (all || what == "history") {
+			Store.clearHistory()
+			tabs.forEach { it.webView.clearHistory() }
+		}
+		if (all) Store.clearIcons()
+		toast(getString(R.string.cleared))
+	}
+
+	/** Everything Loltab's own pages show (Home, Settings). */
+	fun stateJson(): JSONObject {
+		val engines = JSONArray()
+		for ((id, v) in searchEngines) engines.put(JSONObject().put("id", id).put("name", v.first))
+		val themes = JSONArray()
+		for (p in Palette.ALL) themes.put(JSONObject().put("id", p.id).put("name", p.name))
+		return JSONObject()
+			.put("version", BuildConfig.VERSION_NAME)
+			.put("prefs", prefs.toJson())
+			.put("stats", Stats.toJson())
+			.put("lists", FilterLists.status(this, prefs))
+			.put("blocker", Blocker.info())
+			.put("favorites", Store.favoritesJson())
+			.put("update", updateInfo ?: JSONObject.NULL)
+			.put("tv", isTv)
+			.put("touch", hasTouch)
+			.put("engines", engines)
+			.put("themes", themes)
+			.put("tabs", tabs.size)
+	}
+
+	/** Sends an event to Loltab's own pages that are open (download progress and the like). */
+	private fun pageEvent(name: String, data: JSONObject) {
+		runOnUiThread {
+			for (t in tabs) if (t.isInternal) {
+				t.webView.evaluateJavascript("window.__loltabEvent&&window.__loltabEvent(${JSONObject.quote(name)},${data})", null)
+			}
+		}
+	}
+
+	// ── Updates (from GitHub releases, like Loltube) ─────────────────────────────────────────
+	fun checkForUpdate(force: Boolean): JSONObject {
+		val currentVersion = BuildConfig.VERSION_NAME
+		val r = Net.latestRelease(UPDATE_REPO)
+		val apk = r?.assets?.firstOrNull { it.name.endsWith(".apk") && it.name.startsWith("loltab") }
+		val out = JSONObject().put("current", currentVersion)
+		if (r == null || apk == null) out.put("newer", false) else {
+			out.put("latest", r.version).put("newer", Net.isNewer(r.tag, currentVersion)).put("notes", r.notes).put("size", apk.size)
+		}
+		prefs.set(Prefs.KEY_LAST_UPDATE_CHECK, System.currentTimeMillis())
+		updateInfo = out
+		if (!force && out.optBoolean("newer")) pageEvent("update", out)
+		return out
+	}
+
+	fun installUpdate() {
+		if (!Installer.canInstall(this)) throw IllegalStateException("permission")
+		val r = Net.latestRelease(UPDATE_REPO) ?: throw IllegalStateException(getString(R.string.no_release))
+		val apk = r.assets.firstOrNull { it.name.endsWith(".apk") && it.name.startsWith("loltab") }
+			?: throw IllegalStateException(getString(R.string.no_release))
+		val file: File = Installer.download(this, "loltab", apk.url, apk.size) { percent, _, _ ->
+			pageEvent("download", JSONObject().put("percent", percent))
+		}
+		pageEvent("download", JSONObject().put("percent", 100).put("installing", true))
+		Installer.install(this, file, ownPackage = true)
+	}
+
+	fun openInstallPermission() {
+		try {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+				startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+			} else {
+				startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+			}
+		} catch (e: ActivityNotFoundException) {
+			toast(getString(R.string.no_settings_page))
+		}
+	}
+
+	fun openDefaultBrowserSettings() {
+		try {
+			startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+		} catch (e: Exception) {
+			try {
+				startActivity(Intent(Settings.ACTION_SETTINGS))
+			} catch (e2: Exception) {
+				toast(getString(R.string.no_settings_page))
+			}
+		}
+	}
+
+	// ── Saved tabs ───────────────────────────────────────────────────────────────────────────
+	private fun saveSession() {
+		val list = JSONArray()
+		var active = 0
+		for (t in tabs) {
+			if (t.url.isEmpty()) continue
+			if (t === current) active = list.length()
+			list.put(JSONObject().put("url", t.url).put("title", t.title))
+		}
+		prefs.set(Prefs.KEY_SESSION, JSONObject().put("tabs", list).put("active", active))
+	}
+
+	private fun restoreSession(): Boolean {
+		if (!prefs.bool(Prefs.KEY_RESTORE_TABS)) return false
+		val s = prefs.obj(Prefs.KEY_SESSION)
+		val list = s.optJSONArray("tabs") ?: return false
+		for (i in 0 until list.length()) {
+			val o = list.optJSONObject(i) ?: continue
+			val url = o.optString("url")
+			if (url.isEmpty()) continue
+			val t = Tab(this, ++nextTabId)
+			t.loadLater(url, o.optString("title"))
+			tabs.add(t)
+		}
+		if (tabs.isEmpty()) return false
+		switchTo(tabs[s.optInt("active").coerceIn(0, tabs.size - 1)])
+		return true
+	}
+
+	// ── Messages ─────────────────────────────────────────────────────────────────────────────
+	@SuppressLint("SetTextI18n")
+	fun toast(text: String) {
+		runOnUiThread {
+			val v = toastView ?: ui.text("", 15f, palette.text).also { t ->
+				t.background = ui.rounded(palette.surface2, 22f, ui.dp(1), palette.border)
+				t.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(12))
+				t.elevation = ui.dp(12).toFloat()
+				t.gravity = Gravity.CENTER
+				val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+				lp.bottomMargin = ui.dp(28)
+				lp.leftMargin = ui.dp(24)
+				lp.rightMargin = ui.dp(24)
+				root.addView(t, lp)
+				toastView = t
+			}
+			v.text = text
+			v.bringToFront()
+			v.animate().cancel()
+			v.alpha = 0f
+			v.animate().alpha(1f).setStartDelay(0).setDuration(150).withEndAction {
+				v.animate().alpha(0f).setStartDelay(2200).setDuration(300).start()
+			}.start()
+		}
+	}
+
+	companion object {
+		const val UPDATE_REPO = "specula-news/Loltab"
+		private const val MAX_TABS = 40
+	}
+}

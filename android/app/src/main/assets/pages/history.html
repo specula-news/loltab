@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History – Loltab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="settings-head"><span id="headIcon"></span><h1>History</h1></header>
+<main>
+	<div class="toolbar">
+		<form class="search" id="search" autocomplete="off">
+			<span id="searchIcon"></span>
+			<input id="q" type="search" placeholder="Search your history" autocapitalize="off" spellcheck="false">
+		</form>
+		<button class="btn danger" id="clear">Clear history</button>
+	</div>
+	<div id="list"></div>
+</main>
+<script src="app.js"></script>
+<script>
+(function () {
+	'use strict';
+	var L = window.Loltab;
+	var el = L.el;
+	document.getElementById('headIcon').innerHTML = L.icon('history');
+	document.getElementById('searchIcon').innerHTML = L.icon('search');
+
+	function dayName(t) {
+		var d = new Date(t);
+		var today = new Date();
+		var y = new Date(Date.now() - 864e5);
+		if (d.toDateString() === today.toDateString()) return 'Today';
+		if (d.toDateString() === y.toDateString()) return 'Yesterday';
+		return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+	}
+
+	function render(items) {
+		var list = document.getElementById('list');
+		list.innerHTML = '';
+		if (!items.length) {
+			list.appendChild(el('div', { class: 'empty', text: document.getElementById('q').value ? 'Nothing found.' : 'No history yet.' }));
+			return;
+		}
+		var lastDay = '';
+		items.forEach(function (h) {
+			var day = dayName(h.time);
+			if (day !== lastDay) {
+				list.appendChild(el('div', { class: 'day', text: day }));
+				lastDay = day;
+			}
+			var host = L.hostOf(h.url);
+			var fav = el('span', { class: 'fav', text: host.charAt(0).toUpperCase() });
+			var img = new Image();
+			img.onload = function () { fav.replaceWith(img); };
+			try {
+				img.src = '/icons/' + encodeURIComponent(new URL(h.url).hostname) + '.png';
+			} catch (e) {
+				/* odd address */
+			}
+			var d = new Date(h.time);
+			var row = el('div', { class: 'hitem', tabindex: '0' }, [
+				fav,
+				el('div', { class: 't' }, [el('div', { text: h.title || host }), el('small', { text: h.url.replace(/^https?:\/\//, '') })]),
+				el('time', { text: ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) }),
+				el('button', { class: 'x', title: 'Remove', text: '✕', tabindex: '0', onclick: function (e) {
+					e.stopPropagation();
+					L.call('history.remove', { url: h.url }).then(function () { row.remove(); });
+				} }),
+			]);
+			row.addEventListener('click', function () { L.call('open', { url: h.url }); });
+			row.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target === row) L.call('open', { url: h.url }); });
+			list.appendChild(row);
+		});
+	}
+
+	var timer = 0;
+	function load() {
+		L.call('history', { query: document.getElementById('q').value, limit: 500 }).then(render);
+	}
+	document.getElementById('q').addEventListener('input', function () {
+		clearTimeout(timer);
+		timer = setTimeout(load, 200);
+	});
+	document.getElementById('search').addEventListener('submit', function (e) { e.preventDefault(); load(); });
+	document.getElementById('clear').addEventListener('click', function () {
+		if (!confirm('Clear all history? This can’t be undone.')) return;
+		L.call('history.clear').then(load);
+	});
+	L.call('state').then(function (s) {
+		L.applyTheme(s.prefs.theme);
+		load();
+	});
+})();
+</script>
+</body>
+</html>

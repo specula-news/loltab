@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings – Loltab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="settings-head"><span id="headIcon"></span><h1>Settings</h1></header>
+<div class="settings">
+	<nav id="nav"></nav>
+	<section class="panel" id="panel"></section>
+</div>
+<script src="app.js"></script>
+<script>
+(function () {
+	'use strict';
+	var L = window.Loltab;
+	var el = L.el;
+	var state = null;
+	var current = (location.hash || '#look').slice(1);
+	document.getElementById('headIcon').innerHTML = L.icon('settings');
+
+	var SB = [
+		['sponsor', 'Sponsor', 'Paid promotion inside the video', '#00d400'],
+		['intro', 'Intro', 'Intro animations and title sequences', '#00ffff'],
+		['selfpromo', 'Self-promotion', 'Merch, Patreon and the creator’s other channels', '#ffff00'],
+		['interaction', 'Subscribe reminder', '“Like and subscribe”, follow me on…', '#cc00ff'],
+		['outro', 'End cards & credits', 'The last seconds full of video suggestions', '#0202ed'],
+		['preview', 'Preview & recap', 'Clips of what’s coming or what happened before', '#008fd6'],
+		['music_offtopic', 'Non-music part', 'Talking in music videos', '#ff9900'],
+		['filler', 'Filler tangent', 'Jokes and side stories that aren’t the topic', '#7300ff'],
+	];
+	var SB_MODES = [['skip', 'Skip'], ['show', 'Only mark'], ['off', 'Off']];
+
+	var SECTIONS = [
+		{ id: 'look', title: 'Look', icon: 'palette' },
+		{ id: 'browsing', title: 'Browsing', icon: 'globe' },
+		{ id: 'adblock', title: 'Ad blocking', icon: 'shield' },
+		{ id: 'youtube', title: 'YouTube', icon: 'youtube' },
+		{ id: 'privacy', title: 'Privacy & data', icon: 'lock' },
+		{ id: 'remote', title: 'Remote & screen', icon: 'mouse' },
+		{ id: 'about', title: 'Updates & about', icon: 'info' },
+	];
+
+	function set(key, value) {
+		state.prefs[key] = value;
+		return L.call('set', { key: key, value: value });
+	}
+
+	// ── Rows ───────────────────────────────────────────────────────────────────────────────
+	function label(title, desc) {
+		return el('div', { class: 'label' }, [title, desc ? el('small', { text: desc }) : null]);
+	}
+
+	function toggleRow(title, desc, get, put) {
+		var sw = el('div', { class: 'toggle' + (get() ? ' on' : '') });
+		var row = el('div', { class: 'srow', tabindex: '0', role: 'switch' }, [label(title, desc), sw]);
+		var flip = function () {
+			var v = !get();
+			put(v);
+			sw.classList.toggle('on', v);
+			row.setAttribute('aria-checked', String(v));
+		};
+		row.addEventListener('click', flip);
+		row.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
+		return row;
+	}
+
+	function prefToggle(key, title, desc, after) {
+		return toggleRow(title, desc, function () { return !!state.prefs[key]; }, function (v) {
+			set(key, v);
+			if (after) after(v);
+		});
+	}
+
+	/** "‹ Value ›": OK or → for the next choice, ← for the one before. */
+	function cycleRow(title, desc, options, get, put, dot) {
+		var value = el('span', { class: 'value' });
+		var row = el('div', { class: 'srow', tabindex: '0', 'data-cycle': '' }, [
+			dot ? el('span', { class: 'dot', style: 'background:' + dot }) : null,
+			label(title, desc),
+			el('span', { class: 'cycle' }, [el('span', { class: 'arr', text: '‹' }), value, el('span', { class: 'arr', text: '›' })]),
+		]);
+		var show = function () {
+			var cur = get();
+			var o = options.filter(function (x) { return String(x[0]) === String(cur); })[0];
+			value.textContent = o ? o[1] : String(cur);
+		};
+		var step = function (by) {
+			var cur = get();
+			var i = options.findIndex(function (x) { return String(x[0]) === String(cur); });
+			var next = options[(i + by + options.length) % options.length];
+			put(next[0]);
+			show();
+		};
+		row.addEventListener('click', function () { step(1); });
+		row.addEventListener('keydown', function (e) {
+			if (e.key === 'Enter' || e.key === 'ArrowRight') { e.preventDefault(); step(1); }
+			else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
+		});
+		show();
+		return row;
+	}
+
+	function prefCycle(key, title, desc, options) {
+		return cycleRow(title, desc, options, function () { return state.prefs[key]; }, function (v) { set(key, v); });
+	}
+
+	function buttonRow(title, desc, text, action, cls) {
+		var b = el('button', { class: 'btn small ' + (cls || ''), text: text });
+		var row = el('div', { class: 'srow', tabindex: '0' }, [label(title, desc), b]);
+		var go = function (e) {
+			if (e) e.stopPropagation();
+			action(b, row);
+		};
+		b.tabIndex = -1;
+		row.addEventListener('click', go);
+		row.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+		return row;
+	}
+
+	function percents(list) {
+		return list.map(function (n) { return [n, n + '%']; });
+	}
+
+	// ── Sections ───────────────────────────────────────────────────────────────────────────
+	var build = {
+		look: function (p) {
+			p.push(cycleRow('Theme', 'The colours of Loltab’s toolbar and pages', state.themes.map(function (t) { return [t.id, t.name]; }),
+				function () { return state.prefs.theme; },
+				function (v) {
+					set('theme', v);
+					L.applyTheme(v);
+				}));
+			p.push(prefCycle('uiScale', 'Toolbar size', 'Bigger buttons for TVs and car screens', percents([80, 90, 100, 115, 130, 150])));
+			p.push(prefToggle('clock', 'Clock on Loltab Home'));
+		},
+		browsing: function (p) {
+			p.push(prefCycle('search', 'Search engine', 'What the address bar searches with', state.engines.map(function (e) { return [e.id, e.name]; })));
+			p.push(buttonRow('Home page', state.prefs.homePage || 'Loltab Home', 'Change', function (b, row) {
+				var v = prompt('Address of your home page (leave empty for Loltab Home)', state.prefs.homePage || '');
+				if (v === null) return;
+				v = v.trim();
+				if (v && !/^https?:\/\//i.test(v)) v = 'https://' + v;
+				set('homePage', v);
+				row.querySelector('small').textContent = v || 'Loltab Home';
+			}));
+			p.push(prefCycle('desktop', 'Desktop sites', 'Ask websites for their computer version', [['auto', state.tv ? 'Automatic (on)' : 'Automatic (off)'], ['on', 'Always'], ['off', 'Never']]));
+			p.push(prefCycle('textZoom', 'Text size on websites', null, percents([80, 90, 100, 115, 130, 150, 175, 200])));
+			p.push(prefToggle('restoreTabs', 'Open my tabs again', 'Loltab starts with the tabs you had open'));
+			if (!state.tv) p.push(buttonRow('Default browser', 'Open links from other apps in Loltab', 'Choose', function () { L.call('defaultBrowser'); }));
+		},
+		adblock: function (p) {
+			var b = state.blocker;
+			p.push(prefToggle('adblock', 'Block ads and trackers', 'On every website, with the filter lists below'));
+			p.push(prefToggle('blockPopups', 'Block pop-ups', 'Windows a page opens on its own, and pop-ups to ad sites'));
+			p.push(el('h3', { text: 'Filter lists' }));
+			state.lists.forEach(function (l) {
+				p.push(toggleRow(l.name, l.about, function () { return !!(state.prefs.lists || {})[l.id]; }, function (v) {
+					var lists = Object.assign({}, state.prefs.lists);
+					lists[l.id] = v;
+					set('lists', lists);
+				}));
+			});
+			var info = el('div', { class: 'note' });
+			var showInfo = function () {
+				var when = state.prefs.listsUpdated ? new Date(state.prefs.listsUpdated).toLocaleDateString() : 'never (using the copies built into Loltab)';
+				info.innerHTML = '';
+				info.appendChild(document.createTextNode('Lists downloaded: ' + when + '. '));
+				info.appendChild(el('b', { text: L.num(b.networkRules) + ' blocking rules, ' + L.num(b.cosmeticRules) + ' hiding rules' }));
+				info.appendChild(document.createTextNode(' in use.'));
+			};
+			showInfo();
+			p.push(prefToggle('listsAuto', 'Update the lists every week'));
+			p.push(buttonRow('Update the lists now', null, 'Update', function (btn) {
+				btn.textContent = 'Updating…';
+				L.call('lists.update').then(function (r) {
+					btn.textContent = 'Update';
+					if (r.info) b = state.blocker = r.info;
+					state.prefs.listsUpdated = Date.now();
+					showInfo();
+					info.appendChild(el('div', { class: r.errors.length ? 'err-text' : 'ok-text', text: r.updated + ' list(s) updated' + (r.errors.length ? '. Problems: ' + r.errors.join('; ') : '.') }));
+				}).catch(function (e) {
+					btn.textContent = 'Update';
+					info.appendChild(el('div', { class: 'err-text', text: e.message }));
+				});
+			}));
+			p.push(info);
+			p.push(el('h3', { text: 'Sites without ad blocking' }));
+			var allow = state.prefs.allow || [];
+			if (!allow.length) p.push(el('div', { class: 'note', text: 'None. Switch ad blocking off for one site with the Shield in the address bar.' }));
+			allow.forEach(function (h) {
+				p.push(buttonRow(h, null, 'Block ads again', function (btn, row) {
+					L.call('allow.remove', { host: h }).then(function () {
+						state.prefs.allow = state.prefs.allow.filter(function (x) { return x !== h; });
+						row.remove();
+					});
+				}));
+			});
+		},
+		youtube: function (p) {
+			p.push(prefToggle('ytAds', 'Remove YouTube ads', 'Video ads, ads in the feed and the “ad blockers are not allowed” box'));
+			p.push(prefToggle('hideShorts', 'Hide Shorts'));
+			p.push(el('h3', { text: 'SponsorBlock' }));
+			p.push(prefToggle('sponsorBlock', 'Skip sponsors and intros', 'Uses the parts other viewers marked on sponsor.ajay.app'));
+			p.push(prefToggle('sbToast', 'Say what was skipped', 'A short note at the bottom of the video'));
+			p.push(prefToggle('sbMarkers', 'Mark the parts on the timeline'));
+			SB.forEach(function (c) {
+				p.push(cycleRow(c[1], c[2], SB_MODES, function () { return (state.prefs.sbCategories || {})[c[0]] || 'off'; }, function (v) {
+					var cats = Object.assign({}, state.prefs.sbCategories);
+					cats[c[0]] = v;
+					set('sbCategories', cats);
+				}, c[3]));
+			});
+		},
+		privacy: function (p) {
+			p.push(prefToggle('thirdPartyCookies', 'Allow third-party cookies', 'Some logins and embedded videos need them; trackers use them too'));
+			p.push(el('h3', { text: 'Clear' }));
+			[['history', 'History', 'Pages you visited'], ['cookies', 'Cookies and site data', 'Signs you out of websites'], ['cache', 'Cached files', 'Pictures and files kept to load sites faster'], ['all', 'Everything', 'All of the above']].forEach(function (c) {
+				p.push(buttonRow(c[1], c[2], 'Clear', function (btn) {
+					if (c[0] !== 'cache' && !confirm('Clear ' + c[1].toLowerCase() + '? This can’t be undone.')) return;
+					L.call('clear', { what: c[0] }).then(function () { btn.textContent = 'Cleared'; });
+				}, 'danger'));
+			});
+		},
+		remote: function (p) {
+			p.push(prefCycle('cursor', 'Remote pointer', 'A mouse pointer for the remote on websites (blue button switches it)', [['auto', state.tv ? 'Automatic (on)' : 'Automatic (off)'], ['on', 'On'], ['off', 'Off']]));
+			p.push(prefCycle('cursorSpeed', 'Pointer speed', null, percents([60, 80, 100, 130, 160, 200])));
+			p.push(prefCycle('orientation', 'Screen orientation', null, [['auto', 'Automatic'], ['landscape', 'Landscape'], ['portrait', 'Portrait']]));
+			p.push(el('div', { class: 'note', html: '<b>Remote buttons:</b> red or Menu = menu · green = address bar · yellow = tabs · blue = pointer on/off · ▶‖ = play/pause.' }));
+		},
+		about: function (p) {
+			var u = state.update;
+			var status = el('div', { class: 'note' });
+			var showStatus = function () {
+				status.textContent = u && u.newer ? 'Loltab ' + u.latest + ' is ready.' : u ? 'You have the newest Loltab.' : '';
+			};
+			p.push(el('div', { class: 'srow' }, [label('Loltab ' + state.version, 'The Lolish browser: Loltube’s look, without ads'), el('span', { class: 'value', text: 'specula-news/Loltab' })]));
+			p.push(prefToggle('autoUpdate', 'Look for updates every day'));
+			p.push(buttonRow('Check for updates', null, 'Check', function (btn) {
+				btn.textContent = 'Checking…';
+				L.call('update.check').then(function (r) {
+					u = r;
+					btn.textContent = 'Check';
+					showStatus();
+					if (r.newer) p2.classList.remove('hidden');
+				}).catch(function (e) {
+					btn.textContent = 'Check';
+					status.textContent = 'Couldn’t reach GitHub: ' + e.message;
+				});
+			}));
+			var p2 = buttonRow('Install the update', null, 'Install', function (btn) {
+				btn.textContent = 'Downloading…';
+				L.call('update.install').catch(function (e) {
+					if (e.message === 'permission') {
+						btn.textContent = 'Allow installs, then press again';
+						L.call('installPermission');
+					} else btn.textContent = 'Try again';
+				});
+			});
+			if (!(u && u.newer)) p2.classList.add('hidden');
+			L.on('download', function (d) { p2.querySelector('button').textContent = d.installing ? 'Installing…' : d.percent + '%'; });
+			p.push(p2);
+			showStatus();
+			p.push(status);
+			var st = state.stats;
+			p.push(el('h3', { text: 'What Loltab has done for you' }));
+			p.push(el('div', { class: 'note', text: L.num(st.blocked) + ' ads and trackers blocked · ' + L.num(st.popups) + ' pop-ups stopped · ' + L.num(st.ytAds) + ' YouTube videos without ads · ' + L.num(st.sponsors) + ' sponsors and intros skipped (' + L.duration(st.savedSeconds) + ' saved)' }));
+			p.push(buttonRow('Reset the counters', null, 'Reset', function (btn) {
+				L.call('stats.reset').then(function () { btn.textContent = 'Done'; });
+			}));
+			p.push(el('h3', { text: 'Thanks to' }));
+			p.push(el('div', { class: 'note', html: 'EasyList, EasyPrivacy, Peter Lowe, Frellwit, URLhaus and AdGuard for the filter lists · SponsorBlock by Ajay Ramachandran and its community · the YouTube ad removal follows uBlock Origin, TizenTube and Loltube · DM Sans and Fraunces (SIL Open Font License) · Material Icons (Apache 2.0).' }));
+		},
+	};
+
+	function renderNav() {
+		var nav = document.getElementById('nav');
+		nav.innerHTML = '';
+		SECTIONS.forEach(function (s) {
+			var b = el('button', { class: 'navitem' + (s.id === current ? ' active' : ''), 'data-id': s.id }, [el('span', { html: L.icon(s.icon) }), el('span', { text: s.title })]);
+			b.firstChild.style.display = 'contents';
+			b.addEventListener('click', function () { show(s.id, true); });
+			b.addEventListener('focus', function () { if (state && state.tv) show(s.id, false); });
+			nav.appendChild(b);
+		});
+	}
+
+	function show(id, focusPanel) {
+		if (!build[id]) id = 'look';
+		current = id;
+		history.replaceState(null, '', '#' + id);
+		Array.prototype.forEach.call(document.querySelectorAll('.navitem'), function (n) { n.classList.toggle('active', n.getAttribute('data-id') === id); });
+		var panel = document.getElementById('panel');
+		panel.innerHTML = '';
+		var s = SECTIONS.filter(function (x) { return x.id === id; })[0];
+		panel.appendChild(el('h2', { text: s.title }));
+		var rows = [];
+		build[id](rows);
+		rows.forEach(function (r) { panel.appendChild(r); });
+		if (focusPanel) {
+			var first = panel.querySelector('.srow[tabindex="0"]');
+			if (first) first.focus();
+		}
+	}
+
+	L.call('state').then(function (s) {
+		state = s;
+		L.applyTheme(s.prefs.theme);
+		renderNav();
+		show(current, false);
+		var active = document.querySelector('.navitem.active');
+		if (active && s.tv) active.focus();
+	}).catch(function (e) {
+		document.getElementById('panel').textContent = 'Open this page in Loltab. (' + e.message + ')';
+	});
+})();
+</script>
+</body>
+</html>

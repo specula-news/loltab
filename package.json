@@ -1,0 +1,13 @@
+{
+  "name": "loltab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Loltab: an ad-free browser for Android TV and phones, in the Lolish look. Tests for its page scripts.",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "test": "node test/content-test.mjs && node test/pages-test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

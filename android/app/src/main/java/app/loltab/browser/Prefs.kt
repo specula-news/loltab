@@ -1,0 +1,186 @@
+package app.loltab.browser
+
+import android.content.Context
+import android.content.SharedPreferences
+import app.loltab.browser.filters.FilterLists
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Loltab's settings, kept as one JSON object. The Settings page reads them all at once
+ * ([toJson]) and changes them one by one ([set]).
+ */
+class Prefs(context: Context) {
+	private val sp: SharedPreferences = context.getSharedPreferences("loltab", Context.MODE_PRIVATE)
+	private val data: JSONObject = load()
+	private val listeners = ArrayList<(String) -> Unit>()
+
+	private fun load(): JSONObject {
+		val saved = try {
+			sp.getString(KEY_SETTINGS, null)?.let { JSONObject(it) }
+		} catch (e: Exception) {
+			null
+		}
+		return merge(defaults(), saved)
+	}
+
+	private fun merge(defaults: JSONObject, saved: JSONObject?): JSONObject {
+		if (saved == null) return defaults
+		val keys = saved.keys()
+		while (keys.hasNext()) {
+			val k = keys.next()
+			val d = defaults.opt(k)
+			val s = saved.opt(k)
+			if (d is JSONObject && s is JSONObject) defaults.put(k, merge(d, s)) else defaults.put(k, s)
+		}
+		return defaults
+	}
+
+	@Synchronized
+	fun toJson(): JSONObject = JSONObject(data.toString())
+
+	@Synchronized
+	fun string(key: String): String = data.optString(key)
+
+	@Synchronized
+	fun bool(key: String): Boolean = data.optBoolean(key)
+
+	@Synchronized
+	fun int(key: String): Int = data.optInt(key)
+
+	@Synchronized
+	fun long(key: String): Long = data.optLong(key)
+
+	@Synchronized
+	fun obj(key: String): JSONObject = JSONObject((data.optJSONObject(key) ?: JSONObject()).toString())
+
+	@Synchronized
+	fun array(key: String): JSONArray = JSONArray((data.optJSONArray(key) ?: JSONArray()).toString())
+
+	/** Changes one setting; false when the key or value isn't one Loltab knows. */
+	fun set(key: String, value: Any?): Boolean {
+		synchronized(this) {
+			val d = defaults().opt(key) ?: return false
+			val v: Any = when (d) {
+				is Boolean -> value == true || value?.toString() == "true"
+				is Int -> (value as? Number)?.toInt() ?: value?.toString()?.toIntOrNull() ?: return false
+				is Long -> (value as? Number)?.toLong() ?: value?.toString()?.toLongOrNull() ?: return false
+				is JSONObject -> value as? JSONObject ?: (value?.toString()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false)
+				is JSONArray -> value as? JSONArray ?: (value?.toString()?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return false)
+				else -> value?.toString() ?: return false
+			}
+			data.put(key, v)
+			sp.edit().putString(KEY_SETTINGS, data.toString()).apply()
+		}
+		for (l in listeners.toList()) l(key)
+		return true
+	}
+
+	fun onChange(listener: (String) -> Unit) {
+		listeners.add(listener)
+	}
+
+	/** Hosts where ad blocking is switched off ("Ad blocking on this site"). */
+	fun allowlisted(host: String?): Boolean {
+		if (host.isNullOrEmpty()) return false
+		val list = array(KEY_ALLOW)
+		for (i in 0 until list.length()) {
+			val h = list.optString(i)
+			if (host == h || host.endsWith(".$h")) return true
+		}
+		return false
+	}
+
+	fun setAllowlisted(host: String, on: Boolean) {
+		val site = host.removePrefix("www.")
+		val list = array(KEY_ALLOW)
+		val out = JSONArray()
+		for (i in 0 until list.length()) {
+			val h = list.optString(i)
+			if (h != site && h != host) out.put(h)
+		}
+		if (on) out.put(site)
+		set(KEY_ALLOW, out)
+	}
+
+	companion object {
+		private const val KEY_SETTINGS = "settings"
+		const val KEY_THEME = "theme"
+		const val KEY_SEARCH = "search"
+		const val KEY_HOME_PAGE = "homePage"
+		const val KEY_ADBLOCK = "adblock"
+		const val KEY_POPUPS = "blockPopups"
+		const val KEY_LISTS = "lists"
+		const val KEY_LISTS_AUTO = "listsAuto"
+		const val KEY_LISTS_UPDATED = "listsUpdated"
+		const val KEY_ALLOW = "allow"
+		const val KEY_YT_ADS = "ytAds"
+		const val KEY_SPONSORBLOCK = "sponsorBlock"
+		const val KEY_SB_TOAST = "sbToast"
+		const val KEY_SB_MARKERS = "sbMarkers"
+		const val KEY_SB_CATEGORIES = "sbCategories"
+		const val KEY_HIDE_SHORTS = "hideShorts"
+		const val KEY_DESKTOP = "desktop"
+		const val KEY_TEXT_ZOOM = "textZoom"
+		const val KEY_UI_SCALE = "uiScale"
+		const val KEY_CURSOR = "cursor"
+		const val KEY_CURSOR_SPEED = "cursorSpeed"
+		const val KEY_ORIENTATION = "orientation"
+		const val KEY_THIRD_PARTY_COOKIES = "thirdPartyCookies"
+		const val KEY_RESTORE_TABS = "restoreTabs"
+		const val KEY_AUTO_UPDATE = "autoUpdate"
+		const val KEY_LAST_UPDATE_CHECK = "lastUpdateCheck"
+		const val KEY_SESSION = "session"
+		const val KEY_CLOCK = "clock"
+
+		/** Every setting and its default. */
+		fun defaults(): JSONObject = JSONObject()
+			// Look
+			.put(KEY_THEME, "amber") // amber | glass | purple | youtube
+			.put(KEY_UI_SCALE, 100) // % for the toolbar, menus and tabs
+			.put(KEY_CLOCK, true)
+			// Browsing
+			.put(KEY_SEARCH, "google")
+			.put(KEY_HOME_PAGE, "") // "" = Loltab Home
+			.put(KEY_DESKTOP, "auto") // auto (TVs: desktop sites, phones: mobile) | on | off
+			.put(KEY_TEXT_ZOOM, 100)
+			.put(KEY_RESTORE_TABS, true)
+			// Ad blocking
+			.put(KEY_ADBLOCK, true)
+			.put(KEY_POPUPS, true)
+			.put(KEY_LISTS, JSONObject().apply { for (l in FilterLists.ALL) put(l.id, l.on) })
+			.put(KEY_LISTS_AUTO, true)
+			.put(KEY_LISTS_UPDATED, 0L)
+			.put(KEY_ALLOW, JSONArray())
+			// YouTube (like Loltube)
+			.put(KEY_YT_ADS, true)
+			.put(KEY_HIDE_SHORTS, false)
+			.put(KEY_SPONSORBLOCK, true)
+			.put(KEY_SB_TOAST, true)
+			.put(KEY_SB_MARKERS, true)
+			.put(
+				KEY_SB_CATEGORIES,
+				// skip = jump over it, show = only mark it on the timeline, off = ignore
+				JSONObject()
+					.put("sponsor", "skip")
+					.put("selfpromo", "skip")
+					.put("interaction", "skip")
+					.put("intro", "skip")
+					.put("outro", "show")
+					.put("preview", "show")
+					.put("music_offtopic", "skip")
+					.put("filler", "off")
+			)
+			// Privacy
+			.put(KEY_THIRD_PARTY_COOKIES, true)
+			// Remote control & screen
+			.put(KEY_CURSOR, "auto") // auto (on TVs without a touch screen) | on | off
+			.put(KEY_CURSOR_SPEED, 100) // %
+			.put(KEY_ORIENTATION, "auto")
+			// Updates
+			.put(KEY_AUTO_UPDATE, true)
+			.put(KEY_LAST_UPDATE_CHECK, 0L)
+			// Open tabs, saved when Loltab goes to the background
+			.put(KEY_SESSION, JSONObject())
+	}
+}

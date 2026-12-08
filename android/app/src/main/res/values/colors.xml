@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lolish amber, from Lolish's Project. -->
+<resources>
+	<color name="loltab_bg">#FF131110</color>
+	<color name="loltab_bar">#FF171412</color>
+	<color name="loltab_accent">#FFF0A63A</color>
+	<color name="loltab_text">#FFF5EDDD</color>
+</resources>

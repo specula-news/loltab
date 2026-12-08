@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<style name="Theme.Loltab" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+		<item name="android:windowBackground">@color/loltab_bg</item>
+		<item name="android:colorAccent">@color/loltab_accent</item>
+		<item name="android:colorPrimary">@color/loltab_bar</item>
+		<item name="android:colorPrimaryDark">@color/loltab_bar</item>
+		<item name="android:statusBarColor">@color/loltab_bar</item>
+		<item name="android:navigationBarColor">@color/loltab_bar</item>
+		<item name="android:textColor">@color/loltab_text</item>
+		<item name="android:windowNoTitle">true</item>
+	</style>
+</resources>

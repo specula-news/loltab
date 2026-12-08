@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blocked – Loltab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="center">
+	<div class="card">
+		<span id="icon"></span>
+		<h1 class="display">Loltab blocked this page</h1>
+		<p>It’s on the filter lists as an ad, tracking or malware site.</p>
+		<div class="addr" id="addr"></div>
+		<div class="rule" id="rule"></div>
+		<div class="actions">
+			<button class="btn primary" id="back">Go back</button>
+			<button class="btn" id="open">Open it anyway</button>
+		</div>
+	</div>
+</div>
+<script src="app.js"></script>
+<script>
+(function () {
+	'use strict';
+	var L = window.Loltab;
+	var q = new URLSearchParams(location.search);
+	var url = q.get('u') || '';
+	document.getElementById('icon').innerHTML = L.icon('shield', 'big');
+	document.getElementById('addr').textContent = url;
+	document.getElementById('rule').textContent = q.get('r') ? 'Rule: ' + q.get('r') : '';
+	document.getElementById('back').addEventListener('click', function () { L.call('back'); });
+	document.getElementById('open').addEventListener('click', function () { L.call('allowOnce', { url: url }); });
+	L.call('state').then(function (s) {
+		L.applyTheme(s.prefs.theme);
+		if (s.tv) document.getElementById('back').focus();
+	});
+})();
+</script>
+</body>
+</html>
