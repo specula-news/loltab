@@ -21,6 +21,15 @@
 	<string name="pointer">Remote pointer</string>
 	<string name="pointer_on">Remote pointer on: the arrows move it, OK clicks</string>
 	<string name="pointer_off">Remote pointer off</string>
+	<string name="pointer_own_pages">The pointer works on websites; on Loltab\'s own pages the arrows move the selection</string>
+	<string name="zoom">Page size</string>
+	<string name="zoom_bigger">Bigger</string>
+	<string name="zoom_smaller">Smaller</string>
+	<string name="zoom_reset">Back to %1$d%% (every site)</string>
+	<string name="zoom_saved">%1$s: %2$d%%</string>
+	<string name="new_incognito_tab">New incognito tab</string>
+	<string name="incognito_on">Incognito: nothing goes into history or your saved tabs. Ad blocking stays on.</string>
+	<string name="incognito">Incognito</string>
 	<string name="history">History</string>
 	<string name="downloads">Downloads</string>
 	<string name="settings">Settings</string>

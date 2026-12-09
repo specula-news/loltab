@@ -49,6 +49,8 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
 import app.loltab.browser.filters.FilterLists
 import org.json.JSONArray
 import org.json.JSONObject
@@ -84,6 +86,8 @@ class MainActivity : ComponentActivity() {
 	private lateinit var tabsCount: TextView
 	private var suggestions: LinearLayout? = null
 	private var panel: View? = null
+	/** OK is being held down (it brought the pointer out); its release must not click. */
+	private var okHeld = false
 	private var toastView: TextView? = null
 	private var narrow = false
 
@@ -135,6 +139,13 @@ class MainActivity : ComponentActivity() {
 			override fun handleOnBackPressed() = onBack()
 		})
 
+		if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+			try {
+				ProfileStore.getInstance().deleteProfile(Tab.INCOGNITO_PROFILE) // last time's incognito cookies and data
+			} catch (e: Exception) {
+				// not there, or still in use
+			}
+		}
 		val restored = restoreSession()
 		val fromIntent = handleIntent(intent)
 		if (!restored && !fromIntent) newTab(homeUrl(), foreground = true)
@@ -577,8 +588,8 @@ class MainActivity : ComponentActivity() {
 	}
 
 	// ── Tabs ─────────────────────────────────────────────────────────────────────────────────
-	fun newTab(url: String?, foreground: Boolean, parent: Tab? = null, openedByPage: Boolean = false): Tab {
-		val t = Tab(this, ++nextTabId, parent, openedByPage)
+	fun newTab(url: String?, foreground: Boolean, parent: Tab? = null, openedByPage: Boolean = false, incognito: Boolean = false): Tab {
+		val t = Tab(this, ++nextTabId, parent, openedByPage, incognito || parent?.incognito == true)
 		val at = if (parent != null) tabs.indexOf(parent) + 1 else tabs.size
 		tabs.add(at.coerceIn(0, tabs.size), t)
 		if (url != null) t.load(url)
@@ -726,6 +737,10 @@ class MainActivity : ComponentActivity() {
 			box.addView(r)
 		}
 		add(R.drawable.ic_add, getString(R.string.new_tab)) { newTab(homeUrl(), foreground = true) }
+		add(R.drawable.ic_lock, getString(R.string.new_incognito_tab)) {
+			newTab(homeUrl(), foreground = true, incognito = true)
+			toast(getString(R.string.incognito_on))
+		}
 		if (narrow) add(R.drawable.ic_forward, getString(R.string.forward)) { current?.webView?.goForward() }
 		if (t != null && t.url.startsWith("http")) {
 			val fav = Store.isFavorite(t.url)
@@ -733,6 +748,7 @@ class MainActivity : ComponentActivity() {
 				if (fav) Store.removeFavorite(t.url) else Store.addFavorite(t.title, t.url)
 				toast(getString(if (fav) R.string.removed_from_home else R.string.added_to_home))
 			}
+			Uri.parse(t.url).host?.let { h -> add(R.drawable.ic_search, getString(R.string.zoom), "${prefs.zoomFor(h)}%") { showZoom(h) } }
 			if (!isTv) add(R.drawable.ic_share, getString(R.string.share)) { share(t) }
 			val desk = t.desktop ?: desktopByDefault()
 			add(R.drawable.ic_desktop, getString(R.string.desktop_site), getString(if (desk) R.string.on else R.string.off)) {
@@ -752,6 +768,47 @@ class MainActivity : ComponentActivity() {
 		val scroll = ScrollView(this)
 		scroll.addView(box)
 		openPanel(scroll, dropdownParams(ui.dp(300)), rows.firstOrNull())
+	}
+
+	/** Menu › Page size: this site's own size, 50–200 % (saved; Settings › Sites & size lists them). */
+	private fun showZoom(host: String) {
+		val box = dropdown()
+		val rows = ArrayList<View>()
+		val now = prefs.zoomFor(host)
+		val every = prefs.int(Prefs.KEY_PAGE_ZOOM).coerceIn(50, 200)
+		val site = Prefs.siteKey(host) ?: host
+		val head = ui.text(getString(R.string.zoom_saved, site, now), 16f, palette.text, ui.sansBold)
+		head.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(8))
+		box.addView(head)
+		fun step(to: Int) {
+			val v = to.coerceIn(50, 200)
+			prefs.setSiteZoom(host, if (v == every) null else v)
+			closePanels()
+			showZoom(host)
+		}
+		fun add(icon: Int, label: String, action: () -> Unit) {
+			val r = ui.menuRow(icon, label, null) { action() }
+			rows.add(r)
+			box.addView(r)
+		}
+		add(R.drawable.ic_add, getString(R.string.zoom_bigger)) { step(ZOOM_STEPS.firstOrNull { it > now } ?: 200) }
+		add(R.drawable.ic_close, getString(R.string.zoom_smaller)) { step(ZOOM_STEPS.lastOrNull { it < now } ?: 50) }
+		add(R.drawable.ic_refresh, getString(R.string.zoom_reset, every)) { step(every) }
+		openPanel(box, dropdownParams(ui.dp(300)), rows.firstOrNull())
+	}
+
+	/** OK held down: the pointer comes out where it is (or in the middle), on any web page. */
+	private fun bringPointer() {
+		val t = current ?: return
+		if (t.isInternal) {
+			toast(getString(R.string.pointer_own_pages))
+			return
+		}
+		if (!cursorActive()) prefs.set(Prefs.KEY_CURSOR, "on")
+		hideSuggestions()
+		address.clearFocus()
+		t.webView.requestFocus()
+		cursor.bringOut()
 	}
 
 	private fun showShield() {
@@ -900,7 +957,7 @@ class MainActivity : ComponentActivity() {
 		hp.marginStart = ui.dp(8)
 		top.addView(host, hp)
 		inner.addView(top)
-		val title = ui.text(t.title.ifBlank { Internal.pageOf(t.url)?.let { getString(R.string.app_name) } ?: prettyUrl(t.url) }, 15f, palette.text, ui.sansBold)
+		val title = ui.text((if (t.incognito) getString(R.string.incognito) + " · " else "") + t.title.ifBlank { Internal.pageOf(t.url)?.let { getString(R.string.app_name) } ?: prettyUrl(t.url) }, 15f, palette.text, ui.sansBold)
 		title.maxLines = 2
 		title.ellipsize = TextUtils.TruncateAt.END
 		val tp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -1016,6 +1073,18 @@ class MainActivity : ComponentActivity() {
 			return super.dispatchKeyEvent(event)
 		}
 		if (panel != null) return super.dispatchKeyEvent(event)
+		// Holding OK brings the pointer out, wherever the focus is; letting go then doesn't click.
+		if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+			if (down && event.isLongPress && !okHeld) {
+				okHeld = true
+				bringPointer()
+				return true
+			}
+			if (okHeld) {
+				if (up) okHeld = false
+				return true
+			}
+		}
 		val s = suggestions
 		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && address.hasFocus() && s != null && s.childCount > 0) {
 			s.getChildAt(0).requestFocus()
@@ -1209,6 +1278,7 @@ class MainActivity : ComponentActivity() {
 		when (key) {
 			Prefs.KEY_THEME, Prefs.KEY_UI_SCALE -> restyle()
 			Prefs.KEY_TEXT_ZOOM, Prefs.KEY_THIRD_PARTY_COOKIES -> tabs.forEach { it.applySettings() }
+			Prefs.KEY_PAGE_ZOOM, Prefs.KEY_SITE_ZOOM -> tabs.forEach { it.applyZoom() }
 			Prefs.KEY_DESKTOP -> {
 				tabs.forEach { it.applySettings() }
 				current?.let { if (!it.isInternal) it.webView.reload() }
@@ -1325,7 +1395,7 @@ class MainActivity : ComponentActivity() {
 		val list = JSONArray()
 		var active = 0
 		for (t in tabs) {
-			if (t.url.isEmpty()) continue
+			if (t.url.isEmpty() || t.incognito) continue
 			if (t === current) active = list.length()
 			list.put(JSONObject().put("url", t.url).put("title", t.title))
 		}
@@ -1376,6 +1446,9 @@ class MainActivity : ComponentActivity() {
 	}
 
 	companion object {
+		/** Menu › Page size: Bigger / Smaller go through these. */
+		private val ZOOM_STEPS = listOf(50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200)
+
 		const val UPDATE_REPO = "specula-news/Loltab"
 		private const val MAX_TABS = 40
 	}

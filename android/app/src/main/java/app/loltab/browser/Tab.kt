@@ -22,6 +22,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
@@ -34,7 +35,14 @@ import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 /** One browser tab: a WebView with Loltab's blocker, page scripts and pop-up rules. */
-class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val openedByPage: Boolean = false) {
+class Tab(
+	val activity: MainActivity,
+	val id: Int,
+	var parent: Tab? = null,
+	val openedByPage: Boolean = false,
+	/** Incognito: no history, not among the saved tabs, own cookies where the WebView can; ad blocking as usual. */
+	val incognito: Boolean = false,
+) {
 	lateinit var webView: WebView
 		private set
 
@@ -85,6 +93,15 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 	@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 	private fun createWebView(): WebView {
 		val wv = WebView(activity)
+		// Incognito tabs get their own cookies and site data (WebView 121 and newer); it is wiped when Loltab starts.
+		if (incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+			try {
+				ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
+				WebViewCompat.setProfile(wv, INCOGNITO_PROFILE)
+			} catch (e: Exception) {
+				// older WebView: no history is kept all the same
+			}
+		}
 		val s = wv.settings
 		s.javaScriptEnabled = true
 		s.domStorageEnabled = true
@@ -151,6 +168,13 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 			activity.download(url, userAgent, contentDisposition, mimeType, contentLength)
 		}
 		return wv
+	}
+
+	/** The page size for this site (Menu › Page size, Settings › Sites & size), as CSS zoom. */
+	fun applyZoom(view: WebView = webView) {
+		if (internalPage || url.isEmpty()) return
+		val z = activity.prefs.zoomFor(Uri.parse(url).host)
+		view.evaluateJavascript("(function(z){var d=document.documentElement;if(d)d.style.zoom=z===100?'':String(z/100);})($z)", null)
 	}
 
 	/** Settings that follow Loltab's own settings (text size, desktop sites, cookies). */
@@ -314,6 +338,11 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 			activity.onTabChanged(this@Tab)
 		}
 
+		override fun onPageCommitVisible(view: WebView, url: String?) {
+			super.onPageCommitVisible(view, url)
+			applyZoom(view) // as soon as the new page shows, not only when it has finished loading
+		}
+
 		override fun onPageFinished(view: WebView, url: String?) {
 			super.onPageFinished(view, url)
 			val u = url ?: return
@@ -323,7 +352,8 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 				view.evaluateJavascript(Scripts.page(activity), null)
 				if (Scripts.isYouTube(u)) view.evaluateJavascript(Scripts.youtube(activity), null)
 			}
-			if (!internalPage) Store.addHistory(u, view.title)
+			if (!internalPage && !incognito) Store.addHistory(u, view.title)
+			applyZoom(view)
 			CookieManager.getInstance().flush()
 			activity.onTabChanged(this@Tab)
 		}
@@ -394,14 +424,14 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 
 		override fun onReceivedTitle(view: WebView, t: String?) {
 			title = t ?: ""
-			if (!internalPage && url.startsWith("http") && !t.isNullOrBlank()) Store.updateTitle(url, t)
+			if (!internalPage && !incognito && url.startsWith("http") && !t.isNullOrBlank()) Store.updateTitle(url, t)
 			activity.onTabChanged(this@Tab)
 		}
 
 		override fun onReceivedIcon(view: WebView, bmp: Bitmap?) {
 			icon = bmp
 			val h = pageHost
-			if (bmp != null && h != null && !internalPage) Store.saveIcon(h, bmp)
+			if (bmp != null && h != null && !internalPage && !incognito) Store.saveIcon(h, bmp)
 			activity.onTabChanged(this@Tab)
 		}
 
@@ -484,6 +514,8 @@ class Tab(val activity: MainActivity, val id: Int, var parent: Tab? = null, val 
 	}
 
 	companion object {
+		const val INCOGNITO_PROFILE = "loltab-incognito"
+
 		fun openExternalIntent(activity: MainActivity, url: String): Boolean {
 			return try {
 				val intent = if (url.startsWith("intent:")) Intent.parseUri(url, Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, Uri.parse(url))

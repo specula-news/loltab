@@ -37,6 +37,7 @@
 	var SECTIONS = [
 		{ id: 'look', title: 'Look', icon: 'palette' },
 		{ id: 'browsing', title: 'Browsing', icon: 'globe' },
+		{ id: 'sites', title: 'Sites & size', icon: 'star' },
 		{ id: 'adblock', title: 'Ad blocking', icon: 'shield' },
 		{ id: 'youtube', title: 'YouTube', icon: 'youtube' },
 		{ id: 'privacy', title: 'Privacy & data', icon: 'lock' },
@@ -151,6 +152,52 @@
 			p.push(prefCycle('textZoom', 'Text size on websites', null, percents([80, 90, 100, 115, 130, 150, 175, 200])));
 			p.push(prefToggle('restoreTabs', 'Open my tabs again', 'Loltab starts with the tabs you had open'));
 			if (!state.tv) p.push(buttonRow('Default browser', 'Open links from other apps in Loltab', 'Choose', function () { L.call('defaultBrowser'); }));
+		},
+		sites: function (p) {
+			var SIZES = percents([50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200]);
+			var key = function (u) {
+				try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch (e) { return ''; }
+			};
+			var own = function () { return Object.assign({}, state.prefs.siteZoom || {}); };
+			var sizeRow = function (title, host) {
+				var opts = [['', 'Like every site']].concat(SIZES);
+				return cycleRow(title, host, opts, function () { return own()[host] || ''; }, function (v) {
+					var all = own();
+					if (v === '' || v === null) delete all[host]; else all[host] = Number(v);
+					set('siteZoom', all);
+				});
+			};
+			p.push(prefCycle('pageZoom', 'Page size on every site', 'How big websites are. A site below can have its own size (also: Menu › Page size on the site).', SIZES));
+			p.push(el('h3', { text: 'Saved sites' }));
+			var list = el('div');
+			p.push(list);
+			p.push(buttonRow('Save a site', 'Type its address; it also shows on Loltab Home', 'Add', function () {
+				var u = prompt('Address of the site (for example svt.se)', '');
+				if (!u) return;
+				u = u.trim();
+				if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+				var h = key(u);
+				if (!h) return;
+				var name = prompt('Name', h) || h;
+				L.call('favorites.add', { title: name, url: u }).then(function () { show('sites', false); });
+			}));
+			var others = el('div');
+			p.push(others);
+			L.call('favorites').then(function (favs) {
+				var hosts = {};
+				(favs || []).forEach(function (f) {
+					var h = key(f.url);
+					if (!h || hosts[h]) return;
+					hosts[h] = true;
+					list.appendChild(sizeRow(f.title || h, h));
+				});
+				if (!list.childNodes.length) list.appendChild(el('div', { class: 'note', text: 'No saved sites yet. Save one here, or with Menu › Add to Loltab Home on the site.' }));
+				var rest = Object.keys(own()).filter(function (h) { return !hosts[h]; }).sort();
+				if (rest.length) {
+					others.appendChild(el('h3', { text: 'Other sites with their own size' }));
+					rest.forEach(function (h) { others.appendChild(sizeRow(h, h)); });
+				}
+			});
 		},
 		adblock: function (p) {
 			var b = state.blocker;

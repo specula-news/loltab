@@ -80,6 +80,20 @@ class Prefs(context: Context) {
 		listeners.add(listener)
 	}
 
+	/** The page size for [host]: its own, or the one for every site (50–200 %). */
+	fun zoomFor(host: String?): Int {
+		val own = siteKey(host)?.let { obj(KEY_SITE_ZOOM).optInt(it, 0) } ?: 0
+		return (if (own > 0) own else int(KEY_PAGE_ZOOM)).coerceIn(50, 200)
+	}
+
+	/** Gives [host] its own page size (null = back to the size for every site). */
+	fun setSiteZoom(host: String, percent: Int?) {
+		val key = siteKey(host) ?: return
+		val all = obj(KEY_SITE_ZOOM)
+		if (percent == null) all.remove(key) else all.put(key, percent.coerceIn(50, 200))
+		set(KEY_SITE_ZOOM, all)
+	}
+
 	/** Hosts where ad blocking is switched off ("Ad blocking on this site"). */
 	fun allowlisted(host: String?): Boolean {
 		if (host.isNullOrEmpty()) return false
@@ -132,6 +146,11 @@ class Prefs(context: Context) {
 		const val KEY_LAST_UPDATE_CHECK = "lastUpdateCheck"
 		const val KEY_SESSION = "session"
 		const val KEY_CLOCK = "clock"
+		const val KEY_PAGE_ZOOM = "pageZoom"
+		const val KEY_SITE_ZOOM = "siteZoom"
+
+		/** "www.example.com" and "example.com" share one size. */
+		fun siteKey(host: String?): String? = host?.lowercase()?.removePrefix("www.")?.takeIf { it.isNotBlank() }
 
 		/** Every setting and its default. */
 		fun defaults(): JSONObject = JSONObject()
@@ -144,6 +163,8 @@ class Prefs(context: Context) {
 			.put(KEY_HOME_PAGE, "") // "" = Loltab Home
 			.put(KEY_DESKTOP, "auto") // auto (TVs: desktop sites, phones: mobile) | on | off
 			.put(KEY_TEXT_ZOOM, 100)
+			.put(KEY_PAGE_ZOOM, 100) // % page size on every site (50–200)
+			.put(KEY_SITE_ZOOM, JSONObject()) // site -> its own page size %
 			.put(KEY_RESTORE_TABS, true)
 			// Ad blocking
 			.put(KEY_ADBLOCK, true)

@@ -70,6 +70,12 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		poke()
 	}
 
+	/** Holding OK: the pointer comes out where it was, or in the middle when it was hidden. */
+	fun bringOut() {
+		if (px < 0 || alpha < 0.5f) center() else poke()
+		bringToFront()
+	}
+
 	/** Shows the pointer again (it fades away when not used). */
 	fun poke() {
 		removeCallbacks(hide)

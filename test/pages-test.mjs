@@ -28,6 +28,7 @@ const state = {
 		listsAuto: true, listsUpdated: 0, allow: ['example.org'], ytAds: true, hideShorts: false, sponsorBlock: true, sbToast: true, sbMarkers: true,
 		sbCategories: { sponsor: 'skip', selfpromo: 'skip', interaction: 'skip', intro: 'skip', outro: 'show', preview: 'show', music_offtopic: 'skip', filler: 'off' },
 		thirdPartyCookies: true, cursor: 'auto', cursorSpeed: 100, orientation: 'auto', autoUpdate: true,
+		pageZoom: 100, siteZoom: { 'svtplay.se': 125, 'aftonbladet.se': 90 },
 	},
 	stats: { blocked: 18342, blockedToday: 1204, popups: 57, ytAds: 312, sponsors: 96, savedSeconds: 5520 },
 	lists: [
@@ -57,6 +58,7 @@ function fakeApp(s) {
 		if (m.method === 'state') r = st;
 		else if (m.method === 'history') r = [{url:'https://www.svtplay.se/video/1', title:'Rapport', time: Date.now()-3600e3}, {url:'https://www.youtube.com/watch?v=x', title:'Lolish video', time: Date.now()-90000e3}];
 		else if (m.method === 'set') st.prefs[m.args.key] = m.args.value;
+		else if (m.method === 'favorites') r = st.favorites;
 		setTimeout(function(){ ls.forEach(function(l){ l({data: JSON.stringify({id:m.id, ok:true, result:r})}); }); }, 5);
 	} }; })();`;
 }
@@ -141,6 +143,29 @@ try {
 		await p.click('.navitem[data-id="adblock"]');
 		await p.waitForTimeout(100);
 		await p.screenshot({ path: join(out, 'settings-adblock-tv.png') });
+		await ctx.close();
+	}
+	// Settings: Sites & size (page size for every site, each saved site's own size)
+	{
+		const { p, ctx, errors } = await open('settings', 'settings.html#sites', { width: 1920, height: 1080 });
+		await p.waitForTimeout(150);
+		const r = await p.evaluate(() => ({
+			title: document.querySelector('.panel h2').textContent,
+			rows: Array.from(document.querySelectorAll('.panel .srow')).map((x) => x.textContent.replace(/\s+/g, ' ').trim()),
+		}));
+		check('settings: Sites & size section', r.title === 'Sites & size', r.title);
+		check('settings: every saved site has a size row (SVT Play at its own 125%)', r.rows.filter((x) => /‹/.test(x)).length >= 8 && r.rows.some((x) => /SVT Play.*125%/.test(x)), r.rows);
+		check('settings: sites with a size but not saved are listed too', r.rows.some((x) => /aftonbladet\.se.*90%/.test(x)), r.rows);
+		await p.locator('.srow', { hasText: 'Page size on every site' }).focus();
+		await p.keyboard.press('ArrowRight');
+		let set = await p.evaluate(() => window.__calls.filter((c) => c.method === 'set').pop());
+		check('settings: → makes every site bigger (110%)', set && set.args.key === 'pageZoom' && set.args.value === 110, set);
+		await p.locator('.srow', { hasText: 'SVT Play' }).focus();
+		await p.keyboard.press('ArrowRight');
+		set = await p.evaluate(() => window.__calls.filter((c) => c.method === 'set').pop());
+		check('settings: → gives one site its own bigger size (SVT Play 150%)', set && set.args.key === 'siteZoom' && set.args.value['svtplay.se'] === 150 && set.args.value['aftonbladet.se'] === 90, set);
+		check('settings: no script errors', errors.length === 0, errors);
+		await p.screenshot({ path: join(out, 'settings-sites-tv.png') });
 		await ctx.close();
 	}
 	// History, blocked page, error page
