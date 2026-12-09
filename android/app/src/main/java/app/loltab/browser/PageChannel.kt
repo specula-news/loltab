@@ -170,6 +170,13 @@ object PageChannel {
 				Stats.toJson()
 			}
 			"update.check" -> bg { a.checkForUpdate(force = true) }
+			"updateServer" -> bg { a.updateServerStatus() }
+			"updateServer.set" -> bg {
+				val typed = args.optString("address").trim()
+				if (typed.isNotEmpty() && UpdateServer.httpsBase(typed) == null) throw IllegalArgumentException("Use an https address, like https://example.com:5000")
+				a.prefs.set(Prefs.KEY_UPDATE_SERVER, typed)
+				a.updateServerStatus()
+			}
 			"update.install" -> bg {
 				a.installUpdate()
 				null

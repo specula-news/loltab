@@ -282,10 +282,30 @@
 			var u = state.update;
 			var status = el('div', { class: 'note' });
 			var showStatus = function () {
-				status.textContent = u && u.newer ? 'Loltab ' + u.latest + ' is ready.' : u ? 'You have the newest Loltab.' : '';
+				status.textContent = u && u.newer ? 'Loltab ' + u.latest + ' is ready' + (u.from ? ' (from ' + u.from + ').' : '.') : u ? 'You have the newest Loltab.' : '';
 			};
 			p.push(el('div', { class: 'srow' }, [label('Loltab ' + state.version, 'The Lolish browser: Loltube’s look, without ads'), el('span', { class: 'value', text: 'specula-news/Loltab' })]));
 			p.push(prefToggle('autoUpdate', 'Look for updates every day'));
+			// Where updates come from: your Li'Server (typed here, or the one Lolflix uses), GitHub as its backup.
+			var serverText = function (s) {
+				if (!s) return 'Your Li’Server first, GitHub when it can’t be reached';
+				if (!s.host) return 'GitHub · Lolflix shares your Li’Server here once it has one, or type its address';
+				return 'Li’Server at ' + s.host + (s.fromLolflix ? ', from Lolflix' : '') + ' · GitHub as backup';
+			};
+			var serverRow = buttonRow('Update server', serverText(null), 'Change', function (btn) {
+				var typed = prompt('Your Li’Server’s address (empty: the one Lolflix uses)', (serverRow.__s && serverRow.__s.own) || '');
+				if (typed === null) return;
+				L.call('updateServer.set', { address: typed.trim() }).then(showServer).catch(function (e) {
+					status.textContent = e.message;
+				});
+			});
+			var showServer = function (s) {
+				serverRow.__s = s;
+				var d = serverRow.querySelector('.label small');
+				if (d) d.textContent = serverText(s);
+			};
+			L.call('updateServer').then(showServer).catch(function () {});
+			p.push(serverRow);
 			p.push(buttonRow('Check for updates', null, 'Check', function (btn) {
 				btn.textContent = 'Checking…';
 				L.call('update.check').then(function (r) {
@@ -295,7 +315,7 @@
 					if (r.newer) p2.classList.remove('hidden');
 				}).catch(function (e) {
 					btn.textContent = 'Check';
-					status.textContent = 'Couldn’t reach GitHub: ' + e.message;
+					status.textContent = 'Couldn’t check for updates: ' + e.message;
 				});
 			}));
 			var p2 = buttonRow('Install the update', null, 'Install', function (btn) {

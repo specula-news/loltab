@@ -36,7 +36,7 @@ object Installer {
 	 */
 	fun download(context: Context, id: String, url: String, expectedSize: Long, onProgress: (Int, Long, Long) -> Unit): File {
 		synchronized(this) { cancelled.remove(id) }
-		if (!Net.isAllowed(url)) throw IOException("Address not allowed")
+		if (!Net.isUpdateAllowed(url)) throw IOException("Address not allowed")
 		val dir = File(context.cacheDir, "apk").apply { mkdirs() }
 		val file = File(dir, "$id.apk")
 		file.delete()

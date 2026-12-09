@@ -1339,14 +1339,18 @@ class MainActivity : ComponentActivity() {
 		}
 	}
 
-	// ── Updates (from GitHub releases, like Loltube) ─────────────────────────────────────────
+	// ── Updates: from Li'Server (it builds and publishes Loltab), GitHub as its backup ────────
+	/** Where updates come from, for Settings: {own, host, fromLolflix}. */
+	fun updateServerStatus(): JSONObject = UpdateServer.status(this, prefs.string(Prefs.KEY_UPDATE_SERVER))
+
 	fun checkForUpdate(force: Boolean): JSONObject {
 		val currentVersion = BuildConfig.VERSION_NAME
+		UpdateServer.refresh(this, prefs.string(Prefs.KEY_UPDATE_SERVER))
 		val r = Net.latestRelease(UPDATE_REPO)
 		val apk = r?.assets?.firstOrNull { it.name.endsWith(".apk") && it.name.startsWith("loltab") }
 		val out = JSONObject().put("current", currentVersion)
 		if (r == null || apk == null) out.put("newer", false) else {
-			out.put("latest", r.version).put("newer", Net.isNewer(r.tag, currentVersion)).put("notes", r.notes).put("size", apk.size)
+			out.put("latest", r.version).put("newer", Net.isNewer(r.tag, currentVersion)).put("notes", r.notes).put("size", apk.size).put("from", r.from)
 		}
 		prefs.set(Prefs.KEY_LAST_UPDATE_CHECK, System.currentTimeMillis())
 		updateInfo = out
@@ -1356,6 +1360,7 @@ class MainActivity : ComponentActivity() {
 
 	fun installUpdate() {
 		if (!Installer.canInstall(this)) throw IllegalStateException("permission")
+		UpdateServer.refresh(this, prefs.string(Prefs.KEY_UPDATE_SERVER))
 		val r = Net.latestRelease(UPDATE_REPO) ?: throw IllegalStateException(getString(R.string.no_release))
 		val apk = r.assets.firstOrNull { it.name.endsWith(".apk") && it.name.startsWith("loltab") }
 			?: throw IllegalStateException(getString(R.string.no_release))

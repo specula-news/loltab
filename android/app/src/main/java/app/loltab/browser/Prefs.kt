@@ -144,6 +144,9 @@ class Prefs(context: Context) {
 		const val KEY_RESTORE_TABS = "restoreTabs"
 		const val KEY_AUTO_UPDATE = "autoUpdate"
 		const val KEY_LAST_UPDATE_CHECK = "lastUpdateCheck"
+
+		/** Your Li'Server's address for updates ("" = the one Lolflix uses, see [UpdateServer]). */
+		const val KEY_UPDATE_SERVER = "updateServer"
 		const val KEY_SESSION = "session"
 		const val KEY_CLOCK = "clock"
 		const val KEY_PAGE_ZOOM = "pageZoom"
@@ -201,6 +204,7 @@ class Prefs(context: Context) {
 			// Updates
 			.put(KEY_AUTO_UPDATE, true)
 			.put(KEY_LAST_UPDATE_CHECK, 0L)
+			.put(KEY_UPDATE_SERVER, "")
 			// Open tabs, saved when Loltab goes to the background
 			.put(KEY_SESSION, JSONObject())
 	}

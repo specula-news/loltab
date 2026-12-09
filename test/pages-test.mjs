@@ -59,6 +59,8 @@ function fakeApp(s) {
 		else if (m.method === 'history') r = [{url:'https://www.svtplay.se/video/1', title:'Rapport', time: Date.now()-3600e3}, {url:'https://www.youtube.com/watch?v=x', title:'Lolish video', time: Date.now()-90000e3}];
 		else if (m.method === 'set') st.prefs[m.args.key] = m.args.value;
 		else if (m.method === 'favorites') r = st.favorites;
+		else if (m.method === 'updateServer') r = { own: '', host: 'server.example:5000', fromLolflix: true };
+		else if (m.method === 'updateServer.set') r = { own: m.args.address, host: m.args.address, fromLolflix: false };
 		setTimeout(function(){ ls.forEach(function(l){ l({data: JSON.stringify({id:m.id, ok:true, result:r})}); }); }, 5);
 	} }; })();`;
 }
@@ -166,6 +168,23 @@ try {
 		check('settings: → gives one site its own bigger size (SVT Play 150%)', set && set.args.key === 'siteZoom' && set.args.value['svtplay.se'] === 150 && set.args.value['aftonbladet.se'] === 90, set);
 		check('settings: no script errors', errors.length === 0, errors);
 		await p.screenshot({ path: join(out, 'settings-sites-tv.png') });
+		await ctx.close();
+	}
+	// Settings: Updates & about › Update server (the Li'Server that Lolflix shares, or your own)
+	{
+		const { p, ctx, errors } = await open('settings', 'settings.html#about', { width: 1920, height: 1080 });
+		await p.waitForTimeout(150);
+		const row = p.locator('.srow', { hasText: 'Update server' });
+		const t1 = await row.textContent();
+		check('settings: Update server shows the Li’Server from Lolflix', /server\.example:5000, from Lolflix/.test(t1), t1);
+		p.once('dialog', (d) => d.accept('mine.example'));
+		await row.click();
+		await p.waitForTimeout(150);
+		const set = await p.evaluate(() => window.__calls.filter((c) => c.method === 'updateServer.set').pop());
+		const t2 = await row.textContent();
+		check('settings: typing your own Li’Server saves it', set && set.args.address === 'mine.example' && /Li.Server at mine\.example · GitHub as backup/.test(t2), { set, t2 });
+		check('settings: no script errors', errors.length === 0, errors);
+		await p.screenshot({ path: join(out, 'settings-about-tv.png') });
 		await ctx.close();
 	}
 	// History, blocked page, error page

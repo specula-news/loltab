@@ -20,6 +20,9 @@
 
 	<!-- Apps that open links Loltab hands over (mailto:, tel:, market:…). -->
 	<queries>
+		<!-- Lolflix (both builds): it shares the Li'Server address that updates come from. -->
+		<package android:name="is.xyz.mpv" />
+		<package android:name="app.lumen.player" />
 		<intent>
 			<action android:name="android.intent.action.VIEW" />
 			<category android:name="android.intent.category.BROWSABLE" />
