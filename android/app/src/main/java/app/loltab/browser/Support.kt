@@ -86,6 +86,18 @@ object Scripts {
 	private fun asset(context: Context, name: String): String =
 		context.assets.open("content/$name").bufferedReader().use { it.readText() }
 
+	private var sizeSource: String? = null
+
+	/**
+	 * Page size (Settings › Sites & size): before the page lays itself out, it gets a wider or narrower area, which the
+	 * WebView then fits to the screen (CSS zoom is undone by that fitting). [cfg]: {"all": 100, "sites": {"svt.se": 125}}.
+	 */
+	@Synchronized
+	fun size(context: Context, cfg: String): String {
+		val src = sizeSource ?: asset(context, "size.js").also { sizeSource = it }
+		return src.replace("/*CFG*/{}", cfg)
+	}
+
 	/** For every page and frame: element hiding and the link to Loltab. */
 	@Synchronized
 	fun page(context: Context): String {

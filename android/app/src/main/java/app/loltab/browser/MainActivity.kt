@@ -1278,7 +1278,7 @@ class MainActivity : ComponentActivity() {
 		when (key) {
 			Prefs.KEY_THEME, Prefs.KEY_UI_SCALE -> restyle()
 			Prefs.KEY_TEXT_ZOOM, Prefs.KEY_THIRD_PARTY_COOKIES -> tabs.forEach { it.applySettings() }
-			Prefs.KEY_PAGE_ZOOM, Prefs.KEY_SITE_ZOOM -> tabs.forEach { it.applyZoom() }
+			Prefs.KEY_PAGE_ZOOM, Prefs.KEY_SITE_ZOOM -> tabs.forEach { it.sizeChanged() }
 			Prefs.KEY_DESKTOP -> {
 				tabs.forEach { it.applySettings() }
 				current?.let { if (!it.isInternal) it.webView.reload() }

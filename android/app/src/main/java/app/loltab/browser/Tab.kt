@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import org.json.JSONObject
 import android.net.http.SslError
 import android.os.Message
 import android.view.View
@@ -73,6 +74,10 @@ class Tab(
 	private var scriptGeneration = -1
 	private val scripts = ArrayList<ScriptHandler>()
 	private var legacyScripts = false
+	private var sizeScript: ScriptHandler? = null
+	private var sizeCfg = ""
+	/** The page size the page on screen was opened with (it is reloaded when that changes). */
+	private var shownSize = 100
 	private val assetLoader by lazy {
 		WebViewAssetLoader.Builder()
 			.setDomain(Blocker.ASSET_HOST)
@@ -161,6 +166,7 @@ class Tab(
 			wv.addJavascriptInterface(LegacyBridge(), "loltabLegacy")
 		}
 		installScripts(wv)
+		installSize(wv)
 
 		wv.webViewClient = Client()
 		wv.webChromeClient = Chrome()
@@ -170,11 +176,27 @@ class Tab(
 		return wv
 	}
 
-	/** The page size for this site (Menu › Page size, Settings › Sites & size), as CSS zoom. */
-	fun applyZoom(view: WebView = webView) {
+	/** The sizes the size script gets: every site's, and the sites with their own. */
+	private fun sizeConfig(): String {
+		val p = activity.prefs
+		return JSONObject().put("all", p.int(Prefs.KEY_PAGE_ZOOM).coerceIn(50, 200)).put("sites", p.obj(Prefs.KEY_SITE_ZOOM)).toString()
+	}
+
+	/** The page size script (Settings › Sites & size): added before each page's own scripts, again when the sizes change. */
+	private fun installSize(wv: WebView) {
+		if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+		val cfg = sizeConfig()
+		if (cfg == sizeCfg && sizeScript != null) return
+		sizeScript?.remove()
+		sizeScript = WebViewCompat.addDocumentStartJavaScript(wv, Scripts.size(activity, cfg), setOf("*"))
+		sizeCfg = cfg
+	}
+
+	/** The sizes changed (Menu › Page size, Settings): the page on screen is opened again at its new size. */
+	fun sizeChanged() {
+		installSize(webView)
 		if (internalPage || url.isEmpty()) return
-		val z = activity.prefs.zoomFor(Uri.parse(url).host)
-		view.evaluateJavascript("(function(z){var d=document.documentElement;if(d)d.style.zoom=z===100?'':String(z/100);})($z)", null)
+		if (activity.prefs.zoomFor(Uri.parse(url).host) != shownSize) webView.reload()
 	}
 
 	/** Settings that follow Loltab's own settings (text size, desktop sites, cookies). */
@@ -340,7 +362,9 @@ class Tab(
 
 		override fun onPageCommitVisible(view: WebView, url: String?) {
 			super.onPageCommitVisible(view, url)
-			applyZoom(view) // as soon as the new page shows, not only when it has finished loading
+			shownSize = if (internalPage) 100 else activity.prefs.zoomFor(Uri.parse(url ?: this@Tab.url).host)
+			// Old WebViews without scripts that run first: as early as they allow.
+			if (legacyScripts && !internalPage && shownSize != 100) view.evaluateJavascript(Scripts.size(activity, sizeConfig()), null)
 		}
 
 		override fun onPageFinished(view: WebView, url: String?) {
@@ -353,7 +377,6 @@ class Tab(
 				if (Scripts.isYouTube(u)) view.evaluateJavascript(Scripts.youtube(activity), null)
 			}
 			if (!internalPage && !incognito) Store.addHistory(u, view.title)
-			applyZoom(view)
 			CookieManager.getInstance().flush()
 			activity.onTabChanged(this@Tab)
 		}
