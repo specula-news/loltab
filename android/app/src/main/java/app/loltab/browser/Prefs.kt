@@ -51,6 +51,10 @@ class Prefs(context: Context) {
 	@Synchronized
 	fun long(key: String): Long = data.optLong(key)
 
+	/** The stored value as it is (a number or a text), for Settings' choices. */
+	@Synchronized
+	fun raw(key: String): Any = data.opt(key) ?: ""
+
 	@Synchronized
 	fun obj(key: String): JSONObject = JSONObject((data.optJSONObject(key) ?: JSONObject()).toString())
 

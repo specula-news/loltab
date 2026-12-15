@@ -44,8 +44,24 @@ class Tab(
 	/** Incognito: no history, not among the saved tabs, own cookies where the WebView can; ad blocking as usual. */
 	val incognito: Boolean = false,
 ) {
-	lateinit var webView: WebView
+	/** The tab's WebView, made the first time it's needed: a tab on Loltab Home (native) or a saved tab that hasn't
+	 * been opened yet has none, which keeps starting and switching fast. */
+	private var wv: WebView? = null
+	val webView: WebView
+		get() = wv ?: createWebView().also {
+			wv = it
+			activity.onWebViewCreated(this)
+		}
+
+	/** The WebView if there is one (never makes one). */
+	val webViewOrNull: WebView? get() = wv
+
+	/** On Loltab Home (Loltab's own screen, not a web page). */
+	var onHome = false
 		private set
+
+	/** This tab came from Home to its first page: Back on that page goes to Home again. */
+	var cameFromHome = false
 
 	/** What the address bar shows while nothing is loaded yet (restored tabs load when opened). */
 	var url: String = ""
@@ -86,11 +102,7 @@ class Tab(
 			.build()
 	}
 
-	init {
-		webView = createWebView()
-	}
-
-	val isInternal: Boolean get() = internalPage
+	val isInternal: Boolean get() = onHome || internalPage
 
 	val isLoaded: Boolean get() = pendingUrl == null
 
@@ -122,6 +134,20 @@ class Tab(
 		s.allowContentAccess = false
 		s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 		s.cacheMode = WebSettings.LOAD_DEFAULT
+		// Faster: no Safe Browsing look-up before each page (the URLhaus list already stops malware sites).
+		if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+			try {
+				WebSettingsCompat.setSafeBrowsingEnabled(s, false)
+			} catch (e: Exception) {
+				// older WebView
+			}
+		}
+		// Tabs in the background give way to the one you look at.
+		try {
+			wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+		} catch (e: Throwable) {
+			// Android before 8
+		}
 		applySettings(wv)
 
 		// Pages see a normal Chrome, not "an app's WebView" (Google sign-in refuses those).
@@ -192,15 +218,23 @@ class Tab(
 		sizeCfg = cfg
 	}
 
-	/** The sizes changed (Menu › Page size, Settings): the page on screen is opened again at its new size. */
+	/** The sizes changed (Menu › Page size, Settings): the page on screen takes its new size at once. */
 	fun sizeChanged() {
-		installSize(webView)
-		if (internalPage || url.isEmpty()) return
-		if (activity.prefs.zoomFor(Uri.parse(url).host) != shownSize) webView.reload()
+		val w = wv ?: return
+		installSize(w)
+		if (isInternal || url.isEmpty()) return
+		val want = activity.prefs.zoomFor(Uri.parse(url).host)
+		if (want == shownSize) return
+		shownSize = want
+		// Without a reload: the size script lays the page out again (old WebViews: reload).
+		w.evaluateJavascript("window.__loltabResize?(window.__loltabResize($want),'ok'):'no'") { r ->
+			if (r == null || !r.contains("ok")) w.reload()
+		}
 	}
 
 	/** Settings that follow Loltab's own settings (text size, desktop sites, cookies). */
-	fun applySettings(wv: WebView = webView) {
+	fun applySettings(wv: WebView? = this.wv) {
+		if (wv == null) return
 		val p = activity.prefs
 		val s = wv.settings
 		s.textZoom = p.int(Prefs.KEY_TEXT_ZOOM).coerceIn(50, 300)
@@ -227,13 +261,51 @@ class Tab(
 
 	/** After the lists change: new generic selectors for the next pages. */
 	fun refreshScripts() {
-		installScripts(webView)
+		wv?.let { installScripts(it) }
 	}
 
 	// ── Navigation ───────────────────────────────────────────────────────────────────────────
-	fun load(target: String) {
+	/** Shows Loltab Home in this tab (the page underneath stays, Back goes to it). */
+	fun showHome() {
 		pendingUrl = null
+		onHome = true
+		url = Internal.HOME
+		title = ""
+		progress = 100
+		icon = null
+		pageHost = null
+		blocked.set(0)
+		wv?.let {
+			it.stopLoading()
+			it.onPause()
+		}
+		activity.onTabChanged(this)
+	}
+
+	/** From Home back to the page the tab had (Back on Home); false when there is none. */
+	fun leaveHomeToPage(): Boolean {
+		val w = wv ?: return false
+		val page = w.url
+		if (!onHome || page.isNullOrEmpty() || page == "about:blank") return false
+		onHome = false
+		url = page
+		title = w.title ?: ""
+		w.onResume()
+		activity.onTabChanged(this)
+		return true
+	}
+
+	fun load(target: String) {
+		if (Internal.isHome(target)) {
+			showHome()
+			return
+		}
+		pendingUrl = null
+		if (onHome && (wv == null || wv?.url.isNullOrEmpty() || wv?.url == "about:blank")) cameFromHome = true
+		val wasHome = onHome
+		onHome = false
 		url = target
+		if (wasHome) wv?.onResume()
 		val host = Uri.parse(target).host
 		if (host != null && target.startsWith("http") && !isAssetHost(host)) {
 			val v = Blocker.decide(target, host, host, FilterEngine.T_DOCUMENT, wait = false)
@@ -257,6 +329,15 @@ class Tab(
 		load(p)
 	}
 
+	/** Back from this tab's first page (it came from Home): Home again. */
+	fun backToHome(): Boolean {
+		if (onHome || !cameFromHome) return false
+		if (wv?.canGoBack() == true) return false
+		cameFromHome = false
+		showHome()
+		return true
+	}
+
 	fun showBlocked(target: String, rule: String?) {
 		Stats.blocked()
 		val page = Internal.url("blocked") + "?u=" + Uri.encode(target) + "&r=" + Uri.encode(rule ?: "")
@@ -269,13 +350,15 @@ class Tab(
 	}
 
 	fun destroy() {
+		val w = wv ?: return
 		try {
-			webView.stopLoading()
-			(webView.parent as? android.view.ViewGroup)?.removeView(webView)
-			webView.destroy()
+			w.stopLoading()
+			(w.parent as? android.view.ViewGroup)?.removeView(w)
+			w.destroy()
 		} catch (e: Exception) {
 			// already gone
 		}
+		wv = null
 	}
 
 	private fun isAssetHost(host: String?) = host == Blocker.ASSET_HOST
@@ -432,10 +515,14 @@ class Tab(
 		}
 		scripts.clear()
 		scriptGeneration = -1
-		webView = createWebView()
-		if (parentView != null) parentView.addView(webView, maxOf(0, index))
+		sizeScript = null
+		sizeCfg = ""
+		wv = null
+		val fresh = createWebView()
+		wv = fresh
+		if (parentView != null) parentView.addView(fresh, maxOf(0, index))
 		activity.onWebViewReplaced(this)
-		if (target.isNotEmpty()) webView.loadUrl(target) else webView.loadUrl(Internal.url("home"))
+		if (target.isNotEmpty() && !Internal.isHome(target)) fresh.loadUrl(target) else showHome()
 	}
 
 	// ── Browser features ─────────────────────────────────────────────────────────────────────

@@ -4,26 +4,44 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.WebSettings
 
-/** Loltab's own pages (Home, Settings, History…), served from the app's assets. */
+/**
+ * Loltab's own screens. Home, Settings and History are native screens (loltab://home, loltab://settings,
+ * loltab://history); only the small "blocked" and "error" pages are web pages, served from the app's assets.
+ */
 object Internal {
 	private const val BASE = "https://${Blocker.ASSET_HOST}/assets/pages/"
-	val PAGES = listOf("home", "settings", "history", "blocked", "error")
+	const val HOME = "loltab://home"
+	val PAGES = listOf("blocked", "error")
+	val SCREENS = listOf("home", "settings", "history")
 
-	fun url(page: String): String = "$BASE$page.html"
+	fun url(page: String): String = if (page == "home") HOME else "$BASE$page.html"
 
-	/** "loltab://settings#adblock" → the real address; null for anything else. */
-	fun resolve(input: String): String? {
+	fun isHome(url: String?): Boolean {
+		if (url == null) return false
+		val u = url.trim().lowercase()
+		return u == HOME || u == "loltab:home" || u == "loltab://" || u == "loltab:" || u == "${BASE}home.html"
+	}
+
+	/** "loltab://settings#adblock" → ("settings", "adblock"); null for anything else. */
+	fun screen(input: String): Pair<String, String?>? {
 		val s = input.trim()
 		if (!s.startsWith("loltab:", ignoreCase = true)) return null
 		val rest = s.substringAfter(':').trimStart('/')
 		val page = rest.substringBefore('#').substringBefore('?').lowercase().ifEmpty { "home" }
-		if (page !in PAGES) return url("home")
-		val hash = if (rest.contains('#')) "#" + rest.substringAfter('#') else ""
-		return url(page) + hash
+		val hash = if (rest.contains('#')) rest.substringAfter('#') else null
+		return Pair(if (page in SCREENS || page in PAGES) page else "home", hash)
 	}
 
-	/** The page name ("home") for one of Loltab's own addresses, else null. */
+	/** "loltab://blocked?…" → the real address of that page; Home stays loltab://home; null for anything else. */
+	fun resolve(input: String): String? {
+		val (page, hash) = screen(input) ?: return null
+		if (page !in PAGES) return HOME
+		return url(page) + (hash?.let { "#$it" } ?: "")
+	}
+
+	/** The page name ("blocked", "home") for one of Loltab's own addresses, else null. */
 	fun pageOf(url: String?): String? {
+		if (isHome(url)) return "home"
 		if (url == null || !url.startsWith(BASE)) return null
 		return url.removePrefix(BASE).substringBefore('.').substringBefore('?')
 	}

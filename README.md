@@ -6,21 +6,6 @@
 
 It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (YouTube) and [Lolish's Project](https://github.com/specula-news/Lolishs_Project) (Jellyfin): same themes, same fonts, same remote-control feel, and the same amber **L** icon, here with a blue globe.
 
-![Loltab Home on a TV](docs/screenshots/01-home-tv.png)
-
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/02-settings-youtube.png" alt="YouTube settings"><br><sub><b>YouTube:</b> no ads, SponsorBlock per category</sub></td>
-<td width="50%"><img src="docs/screenshots/03-settings-adblock.png" alt="Ad blocking settings"><br><sub><b>Ad blocking:</b> EasyList, EasyPrivacy, the Swedish list and more</sub></td>
-</tr>
-<tr>
-<td><img src="docs/screenshots/04-home-phone-purple.png" alt="Phone, Li'Server purple"><br><sub><b>Phone</b>, Li'Server purple theme</sub></td>
-<td><img src="docs/screenshots/05-blocked.png" alt="Blocked page"><br><sub>Links to ad and malware sites are stopped</sub></td>
-</tr>
-</table>
-
-<sub>The screenshots are made by the test suite with made-up numbers.</sub>
-
 ---
 
 ## What it does
@@ -39,15 +24,18 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 - A short **"Skipped sponsor"** note, coloured markers on the timeline, and an optional **Hide Shorts** setting.
 - Works on youtube.com, m.youtube.com, YouTube Music and YouTube videos embedded in other sites.
 
-### A real browser
-- Tabs, history, a **Loltab Home** with your sites, search suggestions from your history, desktop sites, downloads, full-screen video, file uploads.
+### A real browser, built for speed
+- **Loltab's own screens are native**: Home, Settings and History open instantly, before a web page engine is even started; it starts in the background while you choose where to go, and tabs you haven't opened yet don't start one at all.
+- **Bookmarks in one press**: the star in the address bar bookmarks the page you're on (or removes it). They show as tiles on **Loltab Home**; hold OK on one to rename, move or remove it.
+- **Page size in one press**: the magnifier in the toolbar makes the site bigger or smaller at once (◀ ▶), without reloading, and remembers it for that site.
+- Tabs, history, search suggestions from your history and bookmarks, desktop sites, downloads, full-screen video, file uploads.
 - Search with Google, DuckDuckGo, Brave Search, Startpage, Bing or Ecosia.
 - Can be your **default browser** on a phone.
 - Updates itself from this page's releases (Settings › Updates & about), like Loltube.
 
 ### TVs, cars, phones
 - **Remote pointer** on TVs: the arrows move a mouse pointer and OK clicks. At the edge of the screen it scrolls the page, and Up at the top takes you to the address bar.
-- Loltab's own pages (Home, Settings, History) can be used with just the arrows and OK.
+- Loltab's own screens (Home, Settings, History) are used with just the arrows and OK.
 - Bigger toolbar for TVs and car screens (Settings › Look › Toolbar size). Themes: **Lolish amber**, **Glass**, **Li'Server purple** and **YouTube night**.
 
 ---
@@ -80,6 +68,7 @@ In full-screen video: OK plays and pauses, ◀ ▶ jump 10 seconds.
 | Section | What's there |
 |---|---|
 | Look | Theme, toolbar size, clock on Home |
+| Bookmarks & page size | Page size on every site, each bookmark's own size, add a bookmark |
 | Browsing | Search engine, home page, desktop sites, text size, open my tabs again, default browser |
 | Ad blocking | On/off, pop-ups, each filter list, weekly updates, *Update the lists now*, sites without ad blocking |
 | YouTube | Remove YouTube ads, hide Shorts, SponsorBlock on/off, the "Skipped" note, timeline markers, each category: Skip / Only mark / Off |
@@ -94,7 +83,7 @@ In full-screen video: OK plays and pauses, ◀ ▶ jump 10 seconds.
 - `android/` is the app: Kotlin, no other libraries than AndroidX Activity and WebKit. Each tab is a WebView.
 - **The ad blocker** (`filters/FilterEngine.kt`) reads the filter lists (Adblock Plus / uBlock syntax and hosts files) and checks every request the WebView makes, the requests of websites' service workers included. Rules Loltab can't apply exactly (scriptlets, redirects…) are left out rather than guessed at.
 - **Page scripts** (`assets/content/`) run in every page before its own scripts: `loltab.js` hides ad boxes (the lists' element hiding rules, looked up for the classes and ids each page really uses), and `youtube.js` removes YouTube's ads and runs SponsorBlock.
-- **Loltab's own pages** (`assets/pages/`: Home, Settings, History, the blocked page) talk to the app through a channel only they can use.
+- **Loltab's own screens** (`HomeView.kt`, `SettingsScreen.kt`, `HistoryScreen.kt`) are native views. Only the small "blocked" and "error" pages are web pages (`assets/pages/`), talking to the app through a channel only they can use.
 - SponsorBlock uses the private lookup: only the first four characters of a hash of the video's id leave your device.
 
 Every push to `main` tests and builds the app with GitHub Actions, and publishes a release `v1.0.<build>`.
@@ -108,7 +97,7 @@ cd android
 gradle testDebugUnitTest assembleRelease
 ```
 
-Tests for the page scripts and Loltab's own pages (headless Chromium, screenshots in `test/out`):
+Tests for the page scripts (headless Chromium):
 
 ```sh
 npm install && npx playwright install chromium

@@ -119,7 +119,7 @@ object PageChannel {
 				null
 			}
 			"back" -> ui {
-				if (tab.webView.canGoBack()) tab.webView.goBack() else a.go(Internal.url("home"), tab)
+				if (tab.webView.canGoBack()) tab.webView.goBack() else tab.showHome()
 				null
 			}
 			"allowOnce" -> ui {

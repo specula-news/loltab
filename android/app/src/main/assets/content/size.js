@@ -13,7 +13,6 @@
 		if (host === 'appassets.androidplatform.net' || !/^https?:$/.test(location.protocol)) return; // Loltab's own pages
 		var z = (cfg.sites && cfg.sites[host]) || cfg.all || 100;
 		z = Math.max(50, Math.min(200, z));
-		if (z === 100) return;
 		var MARK = 'data-loltab-size';
 
 		// The width the page asks for: a number, the screen's width, or (no viewport at all: a desktop page) 980.
@@ -46,6 +45,12 @@
 			if (!head || busy) return;
 			busy = true;
 			try {
+				if (z === 100) {
+					// The page's own size: only its own viewport tag.
+					var mine = document.querySelector('meta[' + MARK + ']');
+					if (mine) mine.parentNode.removeChild(mine);
+					return;
+				}
 				var want = rewrite(pageContent());
 				var own = document.querySelector('meta[' + MARK + ']');
 				var last = null;
@@ -80,6 +85,13 @@
 		apply();
 		document.addEventListener('DOMContentLoaded', apply);
 		window.__loltabSize = z;
+		// Menu › Page size changes the size of the page on screen at once (no reload): the app calls this.
+		window.__loltabResize = function (to) {
+			z = Math.max(50, Math.min(200, Number(to) || 100));
+			window.__loltabSize = z;
+			apply();
+			return z;
+		};
 	} catch (e) {
 		/* never break the page */
 	}

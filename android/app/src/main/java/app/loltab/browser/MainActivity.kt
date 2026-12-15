@@ -86,6 +86,13 @@ class MainActivity : ComponentActivity() {
 	private lateinit var tabsCount: TextView
 	private var suggestions: LinearLayout? = null
 	private var panel: View? = null
+	/** Where the selection was before a menu or a question opened over a screen. */
+	private var focusBeforePanel: View? = null
+	/** Settings or History over everything (Back closes it). */
+	private var screen: View? = null
+	private var homeView: HomeView? = null
+	private lateinit var starBtn: ImageView
+	private var zoomBtn: ImageView? = null
 	/** OK is being held down (it brought the pointer out); its release must not click. */
 	private var okHeld = false
 	private var toastView: TextView? = null
@@ -149,6 +156,13 @@ class MainActivity : ComponentActivity() {
 		val restored = restoreSession()
 		val fromIntent = handleIntent(intent)
 		if (!restored && !fromIntent) newTab(homeUrl(), foreground = true)
+		// Home is native and shows at once; the WebView (slow to start the first time) gets ready behind it.
+		root.post {
+			main.postDelayed({
+				val t = current
+				if (t != null && t.onHome && t.webViewOrNull == null) t.webView
+			}, 500)
+		}
 		if (crash != null) toast(getString(R.string.stopped_last_time))
 
 		if (prefs.bool(Prefs.KEY_AUTO_UPDATE) && System.currentTimeMillis() - prefs.long(Prefs.KEY_LAST_UPDATE_CHECK) > 20 * 3600_000L) {
@@ -169,12 +183,12 @@ class MainActivity : ComponentActivity() {
 
 	override fun onResume() {
 		super.onResume()
-		current?.webView?.onResume()
+		current?.let { if (!it.onHome) it.webViewOrNull?.onResume() }
 		if (customView != null) enterImmersive()
 	}
 
 	override fun onPause() {
-		current?.webView?.onPause()
+		current?.webViewOrNull?.onPause()
 		saveSession()
 		Stats.save()
 		CookieManager.getInstance().flush()
@@ -205,7 +219,9 @@ class MainActivity : ComponentActivity() {
 		else -> isTv || !hasTouch
 	}
 
-	fun homeUrl(): String = prefs.string(Prefs.KEY_HOME_PAGE).trim().ifEmpty { Internal.url("home") }
+	fun homeUrl(): String = prefs.string(Prefs.KEY_HOME_PAGE).trim().ifEmpty { Internal.HOME }
+
+	val isTvDevice: Boolean get() = isTv
 
 	// ── Views ────────────────────────────────────────────────────────────────────────────────
 	private fun buildViews() {
@@ -222,6 +238,7 @@ class MainActivity : ComponentActivity() {
 		content = FrameLayout(this)
 		content.setBackgroundColor(palette.bg)
 		column.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+		addHomeView()
 		cursor = RemoteCursor(this, ui)
 		cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
 		content.addView(cursor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -244,6 +261,31 @@ class MainActivity : ComponentActivity() {
 		}
 	}
 
+	private fun addHomeView() {
+		val h = HomeView(this, ui)
+		h.visibility = View.GONE
+		content.addView(h, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		homeView = h
+	}
+
+	/** Loltab Home over the page when the tab is on Home. */
+	private fun showHomeIfNeeded() {
+		val h = homeView ?: return
+		val on = current?.onHome == true
+		if (on) {
+			if (h.visibility != View.VISIBLE) {
+				h.refresh()
+				h.visibility = View.VISIBLE
+			}
+		} else h.visibility = View.GONE
+	}
+
+	/** The selection into the page: Home's first bookmark, or the web page. */
+	fun focusContent() {
+		val t = current ?: return
+		if (t.onHome) homeView?.focusFirst() else t.webViewOrNull?.requestFocus()
+	}
+
 	private fun buildTopBar(): LinearLayout {
 		val bar = LinearLayout(this)
 		bar.orientation = LinearLayout.HORIZONTAL
@@ -264,12 +306,18 @@ class MainActivity : ComponentActivity() {
 		bar.addView(logo, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)))
 
 		backBtn = ui.iconButton(R.drawable.ic_back, getString(R.string.back)) { goBack() }
-		forwardBtn = ui.iconButton(R.drawable.ic_forward, getString(R.string.forward)) { current?.webView?.goForward() }
+		forwardBtn = ui.iconButton(R.drawable.ic_forward, getString(R.string.forward)) { current?.webViewOrNull?.goForward() }
 		reloadBtn = ui.iconButton(R.drawable.ic_refresh, getString(R.string.reload)) { reloadOrStop() }
 		val btn = LinearLayout.LayoutParams(ui.dp(42), ui.dp(42))
 		bar.addView(backBtn, LinearLayout.LayoutParams(btn))
 		if (!narrow) bar.addView(forwardBtn, LinearLayout.LayoutParams(btn))
 		bar.addView(reloadBtn, LinearLayout.LayoutParams(btn))
+		// Page size, one press away.
+		zoomBtn = if (narrow) null else ui.iconButton(R.drawable.ic_zoom, getString(R.string.zoom)) {
+			val t = current
+			val h = t?.takeIf { !it.isInternal }?.let { Uri.parse(it.url).host }
+			if (h != null) showZoom(h) else toast("Page size is for websites")
+		}.also { bar.addView(it, LinearLayout.LayoutParams(btn)) }
 
 		// The address pill: site icon, address, Shield.
 		addressBox = LinearLayout(this)
@@ -312,6 +360,18 @@ class MainActivity : ComponentActivity() {
 			}
 		})
 		addressBox.addView(address, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+		// Bookmark this page: one press (amber when it's bookmarked).
+		starBtn = ImageView(this)
+		starBtn.setImageResource(R.drawable.ic_star_border)
+		starBtn.contentDescription = "Bookmark this page"
+		starBtn.background = ui.focusBg(Color.TRANSPARENT, 16f)
+		val sp0 = ui.dp(7)
+		starBtn.setPadding(sp0, sp0, sp0, sp0)
+		starBtn.isFocusable = true
+		starBtn.isClickable = true
+		starBtn.setOnClickListener { toggleBookmark() }
+		addressBox.addView(starBtn, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
 
 		val shield = LinearLayout(this)
 		shield.orientation = LinearLayout.HORIZONTAL
@@ -398,8 +458,15 @@ class MainActivity : ComponentActivity() {
 		toastView?.let { root.removeView(it) }
 		toastView = null
 		applySystemBars()
-		for (t in tabs) t.webView.setBackgroundColor(palette.bg)
+		for (t in tabs) t.webViewOrNull?.setBackgroundColor(palette.bg)
+		homeView?.let { content.removeView(it) }
+		addHomeView()
+		cursor.bringToFront()
+		homeView?.visibility = View.GONE
+		val wasSettings = screen is SettingsScreen
+		closeScreen()
 		refreshChrome()
+		if (wasSettings) openSettings("look")
 	}
 
 	// ── Address bar ──────────────────────────────────────────────────────────────────────────
@@ -439,7 +506,7 @@ class MainActivity : ComponentActivity() {
 		hideKeyboard()
 		hideSuggestions()
 		go(text)
-		current?.webView?.requestFocus()
+		focusContent()
 	}
 
 	private fun refreshAddress() {
@@ -494,7 +561,7 @@ class MainActivity : ComponentActivity() {
 				hideKeyboard()
 				hideSuggestions()
 				go(url)
-				current?.webView?.requestFocus()
+				focusContent()
 			})
 		}
 	}
@@ -547,7 +614,7 @@ class MainActivity : ComponentActivity() {
 		"ecosia" to Pair("Ecosia", "https://www.ecosia.org/search?q=%s"),
 	)
 
-	private fun engineName(): String = (searchEngines[prefs.string(Prefs.KEY_SEARCH)] ?: searchEngines.getValue("google")).first
+	fun engineName(): String = (searchEngines[prefs.string(Prefs.KEY_SEARCH)] ?: searchEngines.getValue("google")).first
 
 	private fun searchUrl(q: String): String {
 		val template = (searchEngines[prefs.string(Prefs.KEY_SEARCH)] ?: searchEngines.getValue("google")).second
@@ -569,7 +636,23 @@ class MainActivity : ComponentActivity() {
 		return searchUrl(s)
 	}
 
+	/** The search engines for Settings: id to name. */
+	fun searchEngineList(): List<Pair<String, String>> = searchEngines.map { it.key to it.value.first }
+
 	fun go(input: String, tab: Tab? = current) {
+		// Loltab's own screens open over everything, the tab stays where it is.
+		Internal.screen(input)?.let { (page, hash) ->
+			when (page) {
+				"settings" -> {
+					openSettings(hash)
+					return
+				}
+				"history" -> {
+					openHistory()
+					return
+				}
+			}
+		}
 		val url = toUrl(input) ?: return
 		val t = tab ?: newTab(null, foreground = true)
 		closePanels()
@@ -579,12 +662,25 @@ class MainActivity : ComponentActivity() {
 
 	private fun goBack() {
 		val t = current ?: return
-		if (t.webView.canGoBack()) t.webView.goBack() else if (t.parent != null || t.openedByPage) closeTab(t)
+		if (t.onHome) {
+			t.leaveHomeToPage()
+			return
+		}
+		val w = t.webViewOrNull
+		when {
+			w != null && w.canGoBack() -> w.goBack()
+			t.backToHome() -> Unit
+			t.parent != null || t.openedByPage -> closeTab(t)
+		}
 	}
 
 	private fun reloadOrStop() {
 		val t = current ?: return
-		if (t.progress < 100) t.webView.stopLoading() else if (!t.isLoaded) t.ensureLoaded() else t.webView.reload()
+		if (t.onHome) {
+			homeView?.refresh()
+			return
+		}
+		if (t.progress < 100) t.webViewOrNull?.stopLoading() else if (!t.isLoaded) t.ensureLoaded() else t.webView.reload()
 	}
 
 	// ── Tabs ─────────────────────────────────────────────────────────────────────────────────
@@ -604,19 +700,36 @@ class MainActivity : ComponentActivity() {
 
 	fun switchTo(t: Tab) {
 		val old = current
-		if (old === t && t.webView.parent === content) return
+		if (old === t && (t.onHome || t.webViewOrNull?.parent === content)) {
+			refreshChrome()
+			return
+		}
 		if (old != null && old !== t) {
-			old.webView.onPause()
-			content.removeView(old.webView)
+			old.webViewOrNull?.let {
+				it.onPause()
+				content.removeView(it)
+			}
 		}
 		current = t
-		(t.webView.parent as? ViewGroup)?.removeView(t.webView)
-		content.addView(t.webView, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-		cursor.bringToFront()
-		t.webView.onResume()
+		attachWebView(t)
 		t.ensureLoaded()
 		refreshChrome()
-		if (!address.hasFocus()) t.webView.requestFocus()
+		if (!address.hasFocus()) focusContent()
+	}
+
+	/** Puts the tab's WebView on screen (under Home and the pointer). A tab on Home without one gets none yet. */
+	private fun attachWebView(t: Tab) {
+		val w = t.webViewOrNull ?: if (t.onHome) return else t.webView
+		if (w.parent !== content) {
+			(w.parent as? ViewGroup)?.removeView(w)
+			content.addView(w, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		}
+		if (!t.onHome) w.onResume()
+	}
+
+	/** A tab made its WebView (Tab.webView): on screen if it's the tab you look at. */
+	fun onWebViewCreated(t: Tab) {
+		if (t === current) main.post { if (t === current) attachWebView(t) }
 	}
 
 	fun closeTab(t: Tab, popupBlocked: Boolean = false) {
@@ -624,7 +737,7 @@ class MainActivity : ComponentActivity() {
 		if (i < 0) return
 		tabs.removeAt(i)
 		if (current === t) {
-			content.removeView(t.webView)
+			t.webViewOrNull?.let { content.removeView(it) }
 			current = null
 			val next = t.parent?.takeIf { it in tabs } ?: tabs.getOrNull(min(i, tabs.size - 1))
 			if (next != null) switchTo(next) else newTab(homeUrl(), foreground = true)
@@ -637,9 +750,10 @@ class MainActivity : ComponentActivity() {
 
 	fun onWebViewReplaced(t: Tab) {
 		if (t === current) {
-			if (t.webView.parent == null) content.addView(t.webView, 0)
+			val w = t.webView
+			if (w.parent == null) content.addView(w, 0)
 			cursor.bringToFront()
-			t.webView.requestFocus()
+			if (!t.onHome) w.requestFocus()
 		}
 	}
 
@@ -666,8 +780,16 @@ class MainActivity : ComponentActivity() {
 
 	private fun refreshChrome() {
 		val t = current ?: return
-		backBtn.isEnabled = t.webView.canGoBack() || t.parent != null || t.openedByPage
-		forwardBtn.isEnabled = t.webView.canGoForward()
+		val w = t.webViewOrNull
+		backBtn.isEnabled = if (t.onHome) !w?.url.isNullOrEmpty() && w?.url != "about:blank" else (w?.canGoBack() == true || t.cameFromHome || t.parent != null || t.openedByPage)
+		forwardBtn.isEnabled = !t.onHome && w?.canGoForward() == true
+		showHomeIfNeeded()
+		val web = !t.isInternal && t.url.startsWith("http")
+		starBtn.visibility = if (web) View.VISIBLE else View.GONE
+		val fav = web && Store.isFavorite(t.url)
+		starBtn.setImageResource(if (fav) R.drawable.ic_star else R.drawable.ic_star_border)
+		starBtn.imageTintList = ui.tint(if (fav) palette.accent else palette.text3, palette.accent)
+		zoomBtn?.isEnabled = web
 		progressLine.value = if (t.isLoaded) t.progress else 100
 		reloadBtn.setImageResource(if (t.isLoaded && t.progress < 100) R.drawable.ic_close else R.drawable.ic_refresh)
 		tabsCount.text = if (tabs.size > 99) ":D" else tabs.size.toString()
@@ -689,6 +811,7 @@ class MainActivity : ComponentActivity() {
 	private fun openPanel(view: View, lp: FrameLayout.LayoutParams, first: View?) {
 		closePanels()
 		hideSuggestions()
+		focusBeforePanel = currentFocus
 		val scrim = FrameLayout(this)
 		scrim.setBackgroundColor(ui.withAlpha(Color.BLACK, 0.35f))
 		scrim.isClickable = true
@@ -703,7 +826,15 @@ class MainActivity : ComponentActivity() {
 		val p = panel ?: return false
 		root.removeView(p)
 		panel = null
-		if (current?.webView?.hasFocus() != true && !address.hasFocus()) current?.webView?.requestFocus()
+		val back = focusBeforePanel
+		focusBeforePanel = null
+		if (back != null && back.isAttachedToWindow && back.isShown && back.requestFocus()) return true
+		val sc = screen
+		when {
+			sc is SettingsScreen -> sc.focusFirst()
+			sc is HistoryScreen -> sc.focusFirst()
+			current?.webViewOrNull?.hasFocus() != true && !address.hasFocus() -> focusContent()
+		}
 		return true
 	}
 
@@ -741,73 +872,87 @@ class MainActivity : ComponentActivity() {
 			newTab(homeUrl(), foreground = true, incognito = true)
 			toast(getString(R.string.incognito_on))
 		}
-		if (narrow) add(R.drawable.ic_forward, getString(R.string.forward)) { current?.webView?.goForward() }
-		if (t != null && t.url.startsWith("http")) {
+		if (narrow) add(R.drawable.ic_forward, getString(R.string.forward)) { current?.webViewOrNull?.goForward() }
+		if (t != null && !t.isInternal && t.url.startsWith("http")) {
 			val fav = Store.isFavorite(t.url)
-			add(R.drawable.ic_star, getString(if (fav) R.string.remove_from_home else R.string.add_to_home)) {
-				if (fav) Store.removeFavorite(t.url) else Store.addFavorite(t.title, t.url)
-				toast(getString(if (fav) R.string.removed_from_home else R.string.added_to_home))
-			}
+			add(if (fav) R.drawable.ic_star else R.drawable.ic_star_border, if (fav) "Remove the bookmark" else "Bookmark this page") { toggleBookmark() }
 			Uri.parse(t.url).host?.let { h -> add(R.drawable.ic_search, getString(R.string.zoom), "${prefs.zoomFor(h)}%") { showZoom(h) } }
 			if (!isTv) add(R.drawable.ic_share, getString(R.string.share)) { share(t) }
 			val desk = t.desktop ?: desktopByDefault()
 			add(R.drawable.ic_desktop, getString(R.string.desktop_site), getString(if (desk) R.string.on else R.string.off)) {
 				t.desktop = !desk
 				t.applySettings()
-				t.webView.reload()
+				t.webViewOrNull?.reload()
 			}
 		}
 		if (isTv || prefs.string(Prefs.KEY_CURSOR) != "auto" || !hasTouch) {
 			add(R.drawable.ic_mouse, getString(R.string.pointer), getString(if (cursorActive()) R.string.on else R.string.off)) { toggleCursor() }
 		}
 		box.addView(ui.divider())
-		add(R.drawable.ic_history, getString(R.string.history)) { go(Internal.url("history")) }
+		add(R.drawable.ic_home, getString(R.string.home)) { go(homeUrl()) }
+		add(R.drawable.ic_history, getString(R.string.history)) { openHistory() }
 		add(R.drawable.ic_download, getString(R.string.downloads)) { openDownloads() }
-		add(R.drawable.ic_settings, getString(R.string.settings)) { go(Internal.url("settings")) }
+		add(R.drawable.ic_settings, getString(R.string.settings)) { openSettings(null) }
 		if (isTv) add(R.drawable.ic_exit, getString(R.string.exit)) { finish() }
 		val scroll = ScrollView(this)
 		scroll.addView(box)
 		openPanel(scroll, dropdownParams(ui.dp(300)), rows.firstOrNull())
 	}
 
-	/** Menu › Page size: this site's own size, 50–200 % (saved; Settings › Sites & size lists them). */
+	/**
+	 * Page size for this site, 50–200 %, changed on the page at once: ◀ ▶ or the buttons; it's saved for the site
+	 * (Settings › Bookmarks & page size lists them).
+	 */
 	private fun showZoom(host: String) {
 		val box = dropdown()
-		val rows = ArrayList<View>()
-		val now = prefs.zoomFor(host)
-		val every = prefs.int(Prefs.KEY_PAGE_ZOOM).coerceIn(50, 200)
 		val site = Prefs.siteKey(host) ?: host
-		val head = ui.text(getString(R.string.zoom_saved, site, now), 16f, palette.text, ui.sansBold)
-		head.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(8))
-		box.addView(head)
+		val every = prefs.int(Prefs.KEY_PAGE_ZOOM).coerceIn(50, 200)
+		val head = ui.text("", 26f, palette.text, ui.sansBold)
+		head.gravity = Gravity.CENTER
+		head.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(2))
+		val note = ui.text("$site · ◀ ▶ change it", 12f, palette.text3)
+		note.gravity = Gravity.CENTER
+		note.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(8))
+		fun show() {
+			head.text = "‹  ${prefs.zoomFor(host)}%  ›"
+		}
 		fun step(to: Int) {
 			val v = to.coerceIn(50, 200)
 			prefs.setSiteZoom(host, if (v == every) null else v)
-			closePanels()
-			showZoom(host)
+			show()
 		}
+		fun bigger() = step(ZOOM_STEPS.firstOrNull { it > prefs.zoomFor(host) } ?: 200)
+		fun smaller() = step(ZOOM_STEPS.lastOrNull { it < prefs.zoomFor(host) } ?: 50)
+		show()
+		box.addView(head)
+		box.addView(note)
+		val rows = ArrayList<View>()
 		fun add(icon: Int, label: String, action: () -> Unit) {
 			val r = ui.menuRow(icon, label, null) { action() }
+			// ◀ ▶ on any row change the size too.
+			r.setOnKeyListener { _, code, e ->
+				if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_RIGHT) return@setOnKeyListener false
+				if (e.action == KeyEvent.ACTION_DOWN) if (code == KeyEvent.KEYCODE_DPAD_RIGHT) bigger() else smaller()
+				true
+			}
 			rows.add(r)
 			box.addView(r)
 		}
-		add(R.drawable.ic_add, getString(R.string.zoom_bigger)) { step(ZOOM_STEPS.firstOrNull { it > now } ?: 200) }
-		add(R.drawable.ic_close, getString(R.string.zoom_smaller)) { step(ZOOM_STEPS.lastOrNull { it < now } ?: 50) }
+		add(R.drawable.ic_add, getString(R.string.zoom_bigger)) { bigger() }
+		add(R.drawable.ic_close, getString(R.string.zoom_smaller)) { smaller() }
 		add(R.drawable.ic_refresh, getString(R.string.zoom_reset, every)) { step(every) }
-		openPanel(box, dropdownParams(ui.dp(300)), rows.firstOrNull())
+		add(R.drawable.ic_check, "Done") { closePanels() }
+		openPanel(box, dropdownParams(ui.dp(320)), rows.firstOrNull())
 	}
 
 	/** OK held down: the pointer comes out where it is (or in the middle), on any web page. */
 	private fun bringPointer() {
 		val t = current ?: return
-		if (t.isInternal) {
-			toast(getString(R.string.pointer_own_pages))
-			return
-		}
+		if (t.isInternal) return
 		if (!cursorActive()) prefs.set(Prefs.KEY_CURSOR, "on")
 		hideSuggestions()
 		address.clearFocus()
-		t.webView.requestFocus()
+		t.webViewOrNull?.requestFocus()
 		cursor.bringOut()
 	}
 
@@ -846,7 +991,7 @@ class MainActivity : ComponentActivity() {
 			val r = ui.menuRow(R.drawable.ic_shield, getString(R.string.block_on_site, host.removePrefix("www.")), getString(if (allowed) R.string.off else R.string.on)) {
 				closePanels()
 				prefs.setAllowlisted(host, !allowed)
-				t.webView.reload()
+				t.webViewOrNull?.reload()
 				toast(getString(if (allowed) R.string.blocking_back_on else R.string.blocking_off_here))
 			}
 			rows.add(r)
@@ -854,7 +999,7 @@ class MainActivity : ComponentActivity() {
 		}
 		val r2 = ui.menuRow(R.drawable.ic_settings, getString(R.string.adblock_settings)) {
 			closePanels()
-			go("loltab://settings#adblock")
+			openSettings("adblock")
 		}
 		rows.add(r2)
 		box.addView(r2)
@@ -989,21 +1134,33 @@ class MainActivity : ComponentActivity() {
 			return
 		}
 		if (closePanels()) return
+		val sc = screen
+		if (sc != null) {
+			if ((sc as? SettingsScreen)?.onBack() == true) return
+			closeScreen()
+			return
+		}
 		if (suggestions != null || address.hasFocus()) {
 			hideSuggestions()
 			address.clearFocus()
 			hideKeyboard()
-			current?.webView?.requestFocus()
+			focusContent()
 			return
 		}
 		val t = current ?: return finish()
-		if (t.webView.canGoBack()) {
-			t.webView.goBack()
-			return
-		}
-		if ((t.parent != null || t.openedByPage) && tabs.size > 1) {
-			closeTab(t)
-			return
+		if (t.onHome) {
+			if (t.leaveHomeToPage()) return
+		} else {
+			val w = t.webViewOrNull
+			if (w != null && w.canGoBack()) {
+				w.goBack()
+				return
+			}
+			if (t.backToHome()) return
+			if ((t.parent != null || t.openedByPage) && tabs.size > 1) {
+				closeTab(t)
+				return
+			}
 		}
 		val now = SystemClock.uptimeMillis()
 		if (now - lastBack < 2500) finish() else {
@@ -1013,7 +1170,7 @@ class MainActivity : ComponentActivity() {
 	}
 
 	private fun mediaJs(action: String) {
-		current?.webView?.evaluateJavascript(
+		current?.webViewOrNull?.evaluateJavascript(
 			"(function(a){var v=document.querySelector('video');if(!v)return;" +
 				"if(a==='toggle'){v.paused?v.play():v.pause();}else{v.currentTime=Math.max(0,v.currentTime+Number(a));}})('$action')",
 			null,
@@ -1039,6 +1196,10 @@ class MainActivity : ComponentActivity() {
 			}
 			KeyEvent.KEYCODE_PROG_BLUE -> {
 				if (up) toggleCursor()
+				return true
+			}
+			KeyEvent.KEYCODE_BOOKMARK -> {
+				if (up) toggleBookmark()
 				return true
 			}
 			KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
@@ -1072,9 +1233,11 @@ class MainActivity : ComponentActivity() {
 			}
 			return super.dispatchKeyEvent(event)
 		}
-		if (panel != null) return super.dispatchKeyEvent(event)
-		// Holding OK brings the pointer out, wherever the focus is; letting go then doesn't click.
-		if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+		if (panel != null || screen != null) return super.dispatchKeyEvent(event)
+		// Holding OK on a web page brings the pointer out; letting go then doesn't click. (On Home, holding OK on a
+		// bookmark opens its menu instead.)
+		val onWeb = current?.let { !it.isInternal && it.webViewOrNull?.hasFocus() == true } == true
+		if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) && (onWeb || okHeld)) {
 			if (down && event.isLongPress && !okHeld) {
 				okHeld = true
 				bringPointer()
@@ -1091,12 +1254,22 @@ class MainActivity : ComponentActivity() {
 			return true
 		}
 		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && topBar.findFocus() != null && s == null) {
-			current?.webView?.requestFocus()
+			focusContent()
 			return true
 		}
 		val t = current
-		if (t != null && !t.isInternal && cursorActive() && t.webView.hasFocus()) {
-			if (cursor.handleKey(event, t.webView) { focusAddress() }) return true
+		val w = t?.webViewOrNull
+		if (t != null && w != null && !t.isInternal && cursorActive() && w.hasFocus()) {
+			if (cursor.handleKey(event, w) { focusAddress() }) return true
+		}
+		// Up from the top row of Home: the toolbar.
+		if (code == KeyEvent.KEYCODE_DPAD_UP && down && t?.onHome == true) {
+			val f = currentFocus
+			val h = homeView
+			if (f != null && h != null && h.findFocus() === f && f.focusSearch(View.FOCUS_UP).let { it == null || h.findFocus() == null || !isInside(it, h) }) {
+				focusAddress()
+				return true
+			}
 		}
 		return super.dispatchKeyEvent(event)
 	}
@@ -1134,7 +1307,7 @@ class MainActivity : ComponentActivity() {
 		requestedOrientation = orientationBeforeFullscreen
 		window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 		root.requestApplyInsets()
-		current?.webView?.requestFocus()
+		focusContent()
 	}
 
 	@Suppress("DEPRECATION")
@@ -1269,7 +1442,7 @@ class MainActivity : ComponentActivity() {
 		if (url == null) return false
 		// Reuse a fresh Home tab instead of piling up empty ones.
 		val c = current
-		if (c != null && Internal.pageOf(c.url) == "home" && !c.webView.canGoBack()) c.load(url) else newTab(url, foreground = true)
+		if (c != null && c.onHome && c.webViewOrNull?.canGoBack() != true) c.load(url) else newTab(url, foreground = true)
 		return true
 	}
 
@@ -1277,11 +1450,12 @@ class MainActivity : ComponentActivity() {
 	private fun onPrefChanged(key: String) {
 		when (key) {
 			Prefs.KEY_THEME, Prefs.KEY_UI_SCALE -> restyle()
+			Prefs.KEY_CLOCK, Prefs.KEY_SEARCH -> homeView?.refresh()
 			Prefs.KEY_TEXT_ZOOM, Prefs.KEY_THIRD_PARTY_COOKIES -> tabs.forEach { it.applySettings() }
 			Prefs.KEY_PAGE_ZOOM, Prefs.KEY_SITE_ZOOM -> tabs.forEach { it.sizeChanged() }
 			Prefs.KEY_DESKTOP -> {
 				tabs.forEach { it.applySettings() }
-				current?.let { if (!it.isInternal) it.webView.reload() }
+				current?.let { if (!it.isInternal) it.webViewOrNull?.reload() }
 			}
 			Prefs.KEY_LISTS -> Blocker.rebuild(downloadMissing = true)
 			Prefs.KEY_ORIENTATION -> applyOrientation()
@@ -1295,7 +1469,7 @@ class MainActivity : ComponentActivity() {
 
 	fun clearData(what: String) {
 		val all = what == "all"
-		if (all || what == "cache") current?.webView?.clearCache(true)
+		if (all || what == "cache") (current?.webViewOrNull ?: tabs.firstNotNullOfOrNull { it.webViewOrNull })?.clearCache(true)
 		if (all || what == "cookies") {
 			CookieManager.getInstance().removeAllCookies(null)
 			CookieManager.getInstance().flush()
@@ -1303,7 +1477,7 @@ class MainActivity : ComponentActivity() {
 		}
 		if (all || what == "history") {
 			Store.clearHistory()
-			tabs.forEach { it.webView.clearHistory() }
+			tabs.forEach { it.webViewOrNull?.clearHistory() }
 		}
 		if (all) Store.clearIcons()
 		toast(getString(R.string.cleared))
@@ -1330,12 +1504,11 @@ class MainActivity : ComponentActivity() {
 			.put("tabs", tabs.size)
 	}
 
-	/** Sends an event to Loltab's own pages that are open (download progress and the like). */
-	private fun pageEvent(name: String, data: JSONObject) {
+	/** Update download progress, to Home's banner and Settings. */
+	private fun onDownloadProgress(percent: Int, installing: Boolean) {
 		runOnUiThread {
-			for (t in tabs) if (t.isInternal) {
-				t.webView.evaluateJavascript("window.__loltabEvent&&window.__loltabEvent(${JSONObject.quote(name)},${data})", null)
-			}
+			homeView?.onDownload(percent, installing)
+			(screen as? SettingsScreen)?.onDownload(percent, installing)
 		}
 	}
 
@@ -1354,7 +1527,7 @@ class MainActivity : ComponentActivity() {
 		}
 		prefs.set(Prefs.KEY_LAST_UPDATE_CHECK, System.currentTimeMillis())
 		updateInfo = out
-		if (!force && out.optBoolean("newer")) pageEvent("update", out)
+		if (out.optBoolean("newer")) runOnUiThread { homeView?.showUpdate(out) }
 		return out
 	}
 
@@ -1365,9 +1538,9 @@ class MainActivity : ComponentActivity() {
 		val apk = r.assets.firstOrNull { it.name.endsWith(".apk") && it.name.startsWith("loltab") }
 			?: throw IllegalStateException(getString(R.string.no_release))
 		val file: File = Installer.download(this, "loltab", apk.url, apk.size) { percent, _, _ ->
-			pageEvent("download", JSONObject().put("percent", percent))
+			onDownloadProgress(percent, false)
 		}
-		pageEvent("download", JSONObject().put("percent", 100).put("installing", true))
+		onDownloadProgress(100, true)
 		Installer.install(this, file, ownPackage = true)
 	}
 
@@ -1422,6 +1595,238 @@ class MainActivity : ComponentActivity() {
 		if (tabs.isEmpty()) return false
 		switchTo(tabs[s.optInt("active").coerceIn(0, tabs.size - 1)])
 		return true
+	}
+
+	// ── Loltab's own screens: Settings, History ──────────────────────────────────────────────
+	private fun showScreen(v: View) {
+		closePanels()
+		hideSuggestions()
+		screen?.let { root.removeView(it) }
+		root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		screen = v
+	}
+
+	fun openSettings(section: String?) {
+		val s = SettingsScreen(this, ui, section)
+		showScreen(s)
+		s.post { s.focusFirst() }
+	}
+
+	fun openHistory() {
+		val h = HistoryScreen(this, ui)
+		showScreen(h)
+		h.post { h.focusFirst() }
+	}
+
+	fun closeScreen() {
+		val v = screen ?: return
+		root.removeView(v)
+		screen = null
+		if (current?.onHome == true) homeView?.refresh()
+		refreshChrome()
+		focusContent()
+	}
+
+	private fun isInside(v: View, parent: View): Boolean {
+		var x: Any? = v
+		while (x is View) {
+			if (x === parent) return true
+			x = x.parent
+		}
+		return false
+	}
+
+	// ── Bookmarks ────────────────────────────────────────────────────────────────────────────
+	/** The star in the address bar (and the bookmark key): this page in or out of your bookmarks, at once. */
+	fun toggleBookmark() {
+		val t = current
+		if (t == null || t.isInternal || !t.url.startsWith("http")) {
+			toast("Open a website to bookmark it")
+			return
+		}
+		if (Store.isFavorite(t.url)) {
+			Store.removeFavorite(t.url)
+			toast("Bookmark removed")
+		} else {
+			val name = t.title.ifBlank { Uri.parse(t.url).host?.removePrefix("www.") ?: t.url }
+			Store.addFavorite(name, t.url)
+			toast("Bookmarked: $name")
+		}
+		refreshChrome()
+	}
+
+	/** Holding OK on a bookmark on Home. */
+	fun bookmarkMenu(name: String, url: String) {
+		fun after() {
+			homeView?.refresh()
+			main.post { focusContent() }
+		}
+		choices(name, listOf(
+			"Open" to { go(url) },
+			"Open in a new tab" to {
+				newTab(url, foreground = true)
+				Unit
+			},
+			"Rename" to {
+				askText("Rename the bookmark", "Name on the tile", name) { typed ->
+					if (typed.isNotBlank()) Store.renameFavorite(url, typed)
+					after()
+				}
+			},
+			"Move left" to {
+				Store.moveFavorite(url, -1)
+				after()
+			},
+			"Move right" to {
+				Store.moveFavorite(url, 1)
+				after()
+			},
+			"Remove" to {
+				Store.removeFavorite(url)
+				toast("Bookmark removed")
+				after()
+			},
+		))
+	}
+
+	/** "Add a bookmark" on Home and in Settings: its address, then its name. */
+	fun addBookmarkByHand(onDone: (() -> Unit)? = null) {
+		askText("Add a bookmark", "Address, like svtplay.se", "") { typed ->
+			var u = typed.trim()
+			if (u.isEmpty()) return@askText
+			if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+			val host = Uri.parse(u).host?.removePrefix("www.").orEmpty()
+			if (host.isEmpty()) {
+				toast("That isn't a web address")
+				return@askText
+			}
+			val suggested = host.substringBefore('.').replaceFirstChar { it.uppercase() }
+			askText("Name on the tile", "Name", suggested) { name ->
+				Store.addFavorite(name.ifBlank { suggested }, u)
+				toast("Bookmarked: ${name.ifBlank { suggested }}")
+				homeView?.refresh()
+				onDone?.invoke()
+			}
+		}
+	}
+
+	// ── Questions ────────────────────────────────────────────────────────────────────────────
+	private fun centered(width: Int): FrameLayout.LayoutParams = FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+
+	/** A line of text to type (an address, a name). */
+	fun askText(title: String, hint: String, initial: String, onDone: (String) -> Unit) {
+		val box = dropdown()
+		box.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(16))
+		box.addView(ui.text(title, 22f, palette.text, ui.display))
+		val edit = EditText(this)
+		edit.setText(initial)
+		edit.setSelection(edit.text.length)
+		edit.hint = hint
+		edit.setHintTextColor(palette.text3)
+		edit.setTextColor(palette.text)
+		edit.typeface = ui.sans
+		edit.textSize = ui.sp(17f)
+		edit.isSingleLine = true
+		edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+		edit.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+		edit.background = ui.focusBg(palette.surface2, 14f)
+		edit.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+		val finish = {
+			val text = edit.text.toString()
+			(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(edit.windowToken, 0)
+			closePanels()
+			onDone(text)
+		}
+		edit.setOnEditorActionListener { _, action, _ ->
+			if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_GO) {
+				finish()
+				true
+			} else false
+		}
+		box.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
+		val buttons = LinearLayout(this)
+		buttons.gravity = Gravity.END
+		buttons.addView(ui.secondaryButton("Cancel") { closePanels() })
+		buttons.addView(ui.primaryButton("OK") { finish() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(10) })
+		box.addView(buttons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
+		openPanel(box, centered(ui.dp(480)), edit)
+		if (!isTv) edit.post {
+			(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+		}
+	}
+
+	/** Yes or no (Cancel is selected first). */
+	fun confirm(title: String, message: String, yes: String, onYes: () -> Unit) {
+		val box = dropdown()
+		box.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(16))
+		box.addView(ui.text(title, 22f, palette.text, ui.display))
+		box.addView(ui.text(message, 15f, palette.text2), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
+		val buttons = LinearLayout(this)
+		buttons.gravity = Gravity.END
+		val cancel = ui.secondaryButton("Cancel") { closePanels() }
+		buttons.addView(cancel)
+		buttons.addView(ui.primaryButton(yes) {
+			closePanels()
+			onYes()
+		}, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(10) })
+		box.addView(buttons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(18) })
+		openPanel(box, centered(ui.dp(440)), cancel)
+	}
+
+	/** A short list of things to do. */
+	fun choices(title: String, items: List<Pair<String, () -> Unit>>) {
+		val box = dropdown()
+		box.setPadding(ui.dp(8), ui.dp(14), ui.dp(8), ui.dp(8))
+		val head = ui.text(title, 18f, palette.text, ui.sansBold)
+		head.maxLines = 2
+		head.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(8))
+		box.addView(head)
+		var first: View? = null
+		for ((label, action) in items) {
+			val r = ui.text(label, 16f, palette.text)
+			r.background = ui.focusBg(Color.TRANSPARENT, 12f)
+			r.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+			r.isFocusable = true
+			r.isClickable = true
+			r.setOnClickListener {
+				closePanels()
+				action()
+			}
+			box.addView(r, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+			if (first == null) first = r
+		}
+		openPanel(box, centered(ui.dp(380)), first)
+	}
+
+	/** Work off the main thread, the result back on it. */
+	fun <T> background(work: () -> T, fail: ((Exception) -> Unit)?, done: (T) -> Unit) {
+		Thread {
+			try {
+				val r = work()
+				runOnUiThread { done(r) }
+			} catch (e: Exception) {
+				runOnUiThread { if (fail != null) fail(e) else toast(e.message ?: "Something went wrong") }
+			}
+		}.start()
+	}
+
+	// ── Updates from the screens ─────────────────────────────────────────────────────────────
+	fun updateInfoNow(): JSONObject? = updateInfo
+
+	fun installUpdateFromUi() {
+		Thread {
+			try {
+				installUpdate()
+			} catch (e: Exception) {
+				runOnUiThread {
+					if (e.message == "permission") {
+						toast("Allow Loltab to install apps, then press Install again")
+						openInstallPermission()
+					} else toast(e.message ?: "The update didn't download")
+					homeView?.showUpdate(updateInfo)
+				}
+			}
+		}.start()
 	}
 
 	// ── Messages ─────────────────────────────────────────────────────────────────────────────

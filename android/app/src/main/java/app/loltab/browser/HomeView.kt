@@ -1,0 +1,330 @@
+package app.loltab.browser
+
+import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONObject
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
+import kotlin.math.max
+
+/**
+ * Loltab Home, as a native screen (it used to be a web page): the time and a greeting, the search box, your
+ * bookmarks as tiles, and what Loltab Shield has done. Shows instantly, before any WebView exists.
+ */
+class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollView(activity) {
+	private val p: Palette get() = ui.palette
+	private val column = LinearLayout(activity)
+	private lateinit var clock: TextView
+	private lateinit var greet: TextView
+	private lateinit var sub: TextView
+	private lateinit var search: View
+	private lateinit var searchHint: TextView
+	private lateinit var tiles: LinearLayout
+	private lateinit var stats: LinearLayout
+	private lateinit var updateBox: LinearLayout
+	private lateinit var updateTitle: TextView
+	private lateinit var updateButton: TextView
+	private var firstTile: View? = null
+	private val tick = object : Runnable {
+		override fun run() {
+			clock.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+			postDelayed(this, 15_000)
+		}
+	}
+
+	init {
+		isFillViewport = true
+		isVerticalScrollBarEnabled = false
+		setBackgroundColor(p.bg)
+		descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+		column.orientation = LinearLayout.VERTICAL
+		column.setPadding(ui.dp(36), ui.dp(22), ui.dp(36), ui.dp(40))
+		addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+		build()
+	}
+
+	private fun build() {
+		column.removeAllViews()
+		// Top line: the brand and the clock.
+		val top = LinearLayout(activity)
+		top.gravity = Gravity.CENTER_VERTICAL
+		val logo = ImageView(activity)
+		logo.setImageResource(R.drawable.ic_launcher)
+		top.addView(logo, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
+		val brand = ui.text("Loltab", 20f, p.text, ui.display)
+		top.addView(brand, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(10) })
+		top.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+		clock = ui.text("", 22f, p.text, ui.sansBold)
+		top.addView(clock)
+		column.addView(top)
+
+		greet = ui.text("", 38f, p.text, ui.display)
+		column.addView(greet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(22) })
+		sub = ui.text("", 15f, p.text2)
+		column.addView(sub, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+
+		// The search box: OK takes you to the address bar.
+		val box = LinearLayout(activity)
+		box.gravity = Gravity.CENTER_VERTICAL
+		box.isFocusable = true
+		box.isClickable = true
+		box.background = StateListDrawable().apply {
+			addState(intArrayOf(android.R.attr.state_focused), ui.rounded(p.surface2, 28f, ui.dp(3), p.accent))
+			addState(intArrayOf(), ui.rounded(p.surface, 28f, ui.dp(1), p.border))
+		}
+		box.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14))
+		box.setOnClickListener { activity.focusAddress() }
+		val icon = ImageView(activity)
+		icon.setImageResource(R.drawable.ic_search)
+		icon.imageTintList = ColorStateList.valueOf(p.accent)
+		box.addView(icon, LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
+		searchHint = ui.text("", 17f, p.text3)
+		box.addView(searchHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(14) })
+		search = box
+		column.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(20) })
+
+		// A new Loltab is ready.
+		updateBox = LinearLayout(activity)
+		updateBox.gravity = Gravity.CENTER_VERTICAL
+		updateBox.background = ui.rounded(p.accentDim, 16f, ui.dp(1), p.accent)
+		updateBox.setPadding(ui.dp(18), ui.dp(12), ui.dp(12), ui.dp(12))
+		updateTitle = ui.text("", 15f, p.text, ui.sansBold)
+		updateBox.addView(updateTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+		updateButton = ui.primaryButton("Install") { activity.installUpdateFromUi() }
+		updateBox.addView(updateButton)
+		updateBox.visibility = View.GONE
+		column.addView(updateBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(16) })
+
+		// Bookmarks.
+		val head = LinearLayout(activity)
+		head.gravity = Gravity.CENTER_VERTICAL
+		head.addView(ui.text("Bookmarks", 18f, p.text, ui.sansBold))
+		head.addView(ui.text("   Hold OK on one to rename, move or remove it", 12f, p.text3))
+		column.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
+		tiles = LinearLayout(activity)
+		tiles.orientation = LinearLayout.VERTICAL
+		column.addView(tiles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
+
+		// Loltab Shield.
+		column.addView(ui.text("Loltab Shield", 18f, p.text, ui.sansBold), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
+		stats = LinearLayout(activity)
+		stats.orientation = LinearLayout.VERTICAL
+		column.addView(stats, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
+		refresh()
+	}
+
+	/** Everything up to date: greeting, bookmarks, numbers, update. */
+	fun refresh() {
+		val prefs = activity.prefs
+		clock.visibility = if (prefs.bool(Prefs.KEY_CLOCK)) View.VISIBLE else View.GONE
+		val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+		greet.text = when {
+			h < 5 -> "Good night"
+			h < 12 -> "Good morning"
+			h < 18 -> "Good afternoon"
+			else -> "Good evening"
+		}
+		val st = Stats.toJson()
+		val blocked = st.optLong("blocked")
+		sub.text = if (blocked > 0) "Ad-free browsing: ${fmt(blocked)} ads and trackers blocked so far." else "Ad-free browsing, in the Lolish look."
+		searchHint.text = "Search ${activity.engineName()} or type a web address"
+		buildTiles()
+		buildStats(st)
+		showUpdate(activity.updateInfoNow())
+	}
+
+	fun focusFirst(): Boolean = (firstTile ?: search).requestFocus()
+
+	private fun buildTiles() {
+		val hadFocus = tiles.findFocus() != null
+		tiles.removeAllViews()
+		firstTile = null
+		val favs = Store.favoritesJson()
+		val screenDp = resources.configuration.screenWidthDp / ui.scale
+		val cols = max(2, ((screenDp - 72) / 150).toInt())
+		var row: LinearLayout? = null
+		val count = favs.length() + 1
+		for (i in 0 until count) {
+			if (i % cols == 0) {
+				row = LinearLayout(activity).also {
+					tiles.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(12) })
+				}
+			}
+			val tile = if (i < favs.length()) {
+				val f = favs.optJSONObject(i) ?: JSONObject()
+				bookmarkTile(f.optString("title"), f.optString("url"))
+			} else addTile()
+			if (firstTile == null) firstTile = tile
+			row?.addView(tile, LinearLayout.LayoutParams(0, ui.dp(116), 1f).apply { if (i % cols != 0) marginStart = ui.dp(12) })
+		}
+		val rest = (cols - count % cols) % cols
+		repeat(rest) { row?.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(12) }) }
+		if (hadFocus) firstTile?.requestFocus()
+	}
+
+	private fun tileFrame(): FrameLayout {
+		val t = FrameLayout(activity)
+		t.isFocusable = true
+		t.isClickable = true
+		t.isLongClickable = true
+		t.background = StateListDrawable().apply {
+			addState(intArrayOf(android.R.attr.state_focused), ui.rounded(p.surface2, 18f, ui.dp(3), p.accent))
+			addState(intArrayOf(), ui.rounded(p.surface, 18f, ui.dp(1), p.border))
+		}
+		t.setOnFocusChangeListener { v, has ->
+			v.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f).setDuration(120).start()
+		}
+		return t
+	}
+
+	private fun bookmarkTile(title: String, url: String): View {
+		val t = tileFrame()
+		val inner = LinearLayout(activity)
+		inner.orientation = LinearLayout.VERTICAL
+		inner.gravity = Gravity.CENTER
+		inner.setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(10))
+		val host = Uri.parse(url).host.orEmpty()
+		val name = title.ifBlank { host.removePrefix("www.") }
+		val icon = iconFor(host, name)
+		inner.addView(icon, LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)))
+		val label = ui.text(name, 14f, p.text, ui.sansBold)
+		label.isSingleLine = true
+		label.ellipsize = TextUtils.TruncateAt.END
+		label.gravity = Gravity.CENTER
+		inner.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
+		t.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		t.contentDescription = name
+		t.setOnClickListener { activity.go(url) }
+		t.setOnLongClickListener {
+			activity.bookmarkMenu(name, url)
+			true
+		}
+		return t
+	}
+
+	private fun addTile(): View {
+		val t = tileFrame()
+		val inner = LinearLayout(activity)
+		inner.orientation = LinearLayout.VERTICAL
+		inner.gravity = Gravity.CENTER
+		val plus = ImageView(activity)
+		plus.setImageResource(R.drawable.ic_add)
+		plus.imageTintList = ColorStateList.valueOf(p.accent)
+		inner.addView(plus, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
+		inner.addView(ui.text("Add a bookmark", 14f, p.text2, ui.sansBold).apply { gravity = Gravity.CENTER },
+			LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
+		t.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		t.contentDescription = "Add a bookmark"
+		t.setOnClickListener { activity.addBookmarkByHand() }
+		return t
+	}
+
+	/** The site's icon (saved when you visited it), else its first letter on a colour of its own. */
+	private fun iconFor(host: String, name: String): View {
+		val f = Store.iconFile(host)
+		if (host.isNotEmpty() && f.isFile) {
+			val bmp = try {
+				BitmapFactory.decodeFile(f.path)
+			} catch (e: Exception) {
+				null
+			}
+			if (bmp != null) {
+				val i = ImageView(activity)
+				i.setImageBitmap(bmp)
+				i.scaleType = ImageView.ScaleType.FIT_CENTER
+				i.background = ui.rounded(p.surface2, 12f)
+				val pad = ui.dp(6)
+				i.setPadding(pad, pad, pad, pad)
+				return i
+			}
+		}
+		val letter = ui.text(name.trim().take(1).uppercase().ifEmpty { "?" }, 22f, Color.WHITE, ui.sansBold)
+		letter.gravity = Gravity.CENTER
+		val d = GradientDrawable()
+		d.cornerRadius = ui.dp(12).toFloat()
+		d.setColor(letterColor(host.ifEmpty { name }))
+		letter.background = d
+		return letter
+	}
+
+	private fun letterColor(key: String): Int {
+		val colors = intArrayOf(0xFFD9822B.toInt(), 0xFF3F8FD2.toInt(), 0xFF8E5BD8.toInt(), 0xFF2EA37A.toInt(), 0xFFD8505C.toInt(), 0xFF4FA8B8.toInt(), 0xFFB98A2E.toInt())
+		return colors[(key.hashCode() and 0x7fffffff) % colors.size]
+	}
+
+	private fun buildStats(st: JSONObject) {
+		stats.removeAllViews()
+		val items = listOf(
+			Triple(fmt(st.optLong("blockedToday")), "ads & trackers blocked today", p.accent),
+			Triple(fmt(st.optLong("blocked")), "blocked in all", p.text),
+			Triple(fmt(st.optLong("ytAds")), "YouTube videos without ads", p.text),
+			Triple(fmt(st.optLong("sponsors")), "sponsors & intros skipped", p.green),
+			Triple(duration(st.optLong("savedSeconds")), "time saved by skipping", p.text),
+			Triple(fmt(st.optLong("popups")), "pop-ups stopped", p.text),
+		)
+		var row: LinearLayout? = null
+		items.forEachIndexed { i, (value, label, color) ->
+			if (i % 3 == 0) {
+				row = LinearLayout(activity).also {
+					stats.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(10) })
+				}
+			}
+			val chip = LinearLayout(activity)
+			chip.orientation = LinearLayout.VERTICAL
+			chip.background = ui.rounded(p.surface, 14f, ui.dp(1), p.border)
+			chip.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+			chip.addView(ui.text(value, 22f, color, ui.sansBold))
+			chip.addView(ui.text(label, 12f, p.text2).apply { maxLines = 2 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(4) })
+			row?.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i % 3 != 0) marginStart = ui.dp(10) })
+		}
+	}
+
+	fun showUpdate(u: JSONObject?) {
+		if (u == null || !u.optBoolean("newer")) {
+			updateBox.visibility = View.GONE
+			return
+		}
+		updateBox.visibility = View.VISIBLE
+		updateTitle.text = "Loltab ${u.optString("latest")} is ready"
+	}
+
+	/** Download progress of an update. */
+	fun onDownload(percent: Int, installing: Boolean) {
+		updateButton.text = if (installing) "Installing…" else "Downloading $percent%"
+	}
+
+	override fun onAttachedToWindow() {
+		super.onAttachedToWindow()
+		removeCallbacks(tick)
+		post(tick)
+	}
+
+	override fun onDetachedFromWindow() {
+		removeCallbacks(tick)
+		super.onDetachedFromWindow()
+	}
+
+	companion object {
+		fun fmt(n: Long): String = String.format("%,d", n).replace(',', ' ')
+
+		fun duration(seconds: Long): String = when {
+			seconds < 60 -> "${seconds}s"
+			seconds < 3600 -> "${seconds / 60} min"
+			else -> "${seconds / 3600} h ${(seconds % 3600) / 60} min"
+		}
+	}
+}
