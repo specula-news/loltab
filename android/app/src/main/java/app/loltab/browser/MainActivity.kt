@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
 	private lateinit var shieldCount: TextView
 	private lateinit var tabsCount: TextView
 	private var suggestions: LinearLayout? = null
+	private var keyboardUp = false
 	private var panel: View? = null
 	/** Where the selection was before a menu or a question opened over a screen. */
 	private var focusBeforePanel: View? = null
@@ -239,9 +240,12 @@ class MainActivity : ComponentActivity() {
 		content.setBackgroundColor(palette.bg)
 		column.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 		addHomeView()
+		// The pointer covers the whole window, so it can go up onto the toolbar like a mouse.
 		cursor = RemoteCursor(this, ui)
 		cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
-		content.addView(cursor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+		cursor.bar = { topBar }
+		cursor.onBarClick = { v -> pointerClick(v) }
+		root.addView(cursor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 		applySystemBars()
 
 		// Phones draw behind the status and navigation bars (Android 15+): keep clear of them and
@@ -251,6 +255,9 @@ class MainActivity : ComponentActivity() {
 				val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
 				val ime = insets.getInsets(WindowInsets.Type.ime())
 				v.setPadding(bars.left, bars.top, bars.right, max(bars.bottom, ime.bottom))
+				val imeNow = insets.isVisible(WindowInsets.Type.ime())
+				if (keyboardUp && !imeNow) onKeyboardClosed()
+				keyboardUp = imeNow
 				WindowInsets.CONSUMED
 			} else {
 				@Suppress("DEPRECATION")
@@ -283,7 +290,28 @@ class MainActivity : ComponentActivity() {
 	/** The selection into the page: Home's first bookmark, or the web page. */
 	fun focusContent() {
 		val t = current ?: return
-		if (t.onHome) homeView?.focusFirst() else t.webViewOrNull?.requestFocus()
+		if (t.onHome) homeView?.focusFirst()
+		else t.webViewOrNull?.let {
+			it.requestFocus()
+			cursor.intoPage(it)
+		}
+	}
+
+	/** OK with the pointer on the toolbar: press that button (the address bar: type an address). */
+	private fun pointerClick(v: View) {
+		if (v === address || v === addressBox) {
+			focusAddress()
+			showKeyboard()
+			return
+		}
+		if (v.isEnabled) v.performClick()
+	}
+
+	/** The on-screen keyboard went away while typing: the suggestions under the address bar get the selection. */
+	private fun onKeyboardClosed() {
+		if (!address.hasFocus()) return
+		val first = suggestions?.takeIf { it.childCount > 0 }?.getChildAt(0) ?: return
+		first.post { if (address.hasFocus()) first.requestFocus() }
 	}
 
 	private fun buildTopBar(): LinearLayout {
@@ -325,6 +353,10 @@ class MainActivity : ComponentActivity() {
 		addressBox.gravity = Gravity.CENTER_VERTICAL
 		addressBox.background = ui.rounded(palette.surface, 22f, ui.dp(1), palette.border)
 		addressBox.setPadding(ui.dp(12), 0, ui.dp(4), 0)
+		addressBox.setOnClickListener {
+			focusAddress()
+			showKeyboard()
+		}
 		siteIcon = ImageView(this)
 		siteIcon.imageTintList = ColorStateList.valueOf(palette.text3)
 		addressBox.addView(siteIcon, LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)))
@@ -338,6 +370,7 @@ class MainActivity : ComponentActivity() {
 		address.textSize = ui.sp(15f)
 		address.typeface = ui.sans
 		address.ellipsize = TextUtils.TruncateAt.END
+		address.id = View.generateViewId()
 		address.setSelectAllOnFocus(true)
 		address.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
 		address.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -473,15 +506,24 @@ class MainActivity : ComponentActivity() {
 	private fun onAddressFocus(has: Boolean) {
 		addressBox.background = ui.rounded(palette.surface, 22f, ui.dp(if (has) 2 else 1), if (has) palette.accent else palette.border)
 		if (has) {
+			if (suggestions != null) {
+				// back up from the suggestions: keep what you typed
+				address.setSelection(address.text.length)
+				return
+			}
 			val t = current
 			val full = t?.let { Internal.display(it.url) ?: it.url } ?: ""
 			address.setText(full)
 			address.selectAll()
 			if (!isTv) showKeyboard()
-		} else {
-			hideSuggestions()
-			refreshAddress()
-		}
+		} else address.post { leftAddressOrSuggestions() }
+	}
+
+	/** The selection left the address bar: unless it went down into the suggestions, they close. */
+	private fun leftAddressOrSuggestions() {
+		if (address.hasFocus() || suggestions?.findFocus() != null) return
+		hideSuggestions()
+		refreshAddress()
 	}
 
 	private fun showKeyboard() {
@@ -510,7 +552,7 @@ class MainActivity : ComponentActivity() {
 	}
 
 	private fun refreshAddress() {
-		if (address.hasFocus()) return
+		if (address.hasFocus() || suggestions?.findFocus() != null) return
 		val t = current ?: return
 		val shown = Internal.display(t.url) ?: prettyUrl(t.url)
 		address.setText(shown)
@@ -555,7 +597,12 @@ class MainActivity : ComponentActivity() {
 		val first = toUrl(q)
 		val isSearch = first == searchUrl(q)
 		box.addView(suggestionRow(if (isSearch) R.drawable.ic_search else R.drawable.ic_globe,
-			if (isSearch) getString(R.string.search_for, engineName(), q) else q, if (isSearch) null else first) { submitAddress() })
+			if (isSearch) getString(R.string.search_for, engineName(), q) else q, if (isSearch) null else first) {
+			hideKeyboard()
+			hideSuggestions()
+			go(q)
+			focusContent()
+		})
 		for ((url, title) in Store.suggest(q, 6)) {
 			box.addView(suggestionRow(R.drawable.ic_history, title.ifBlank { prettyUrl(url) }, url) {
 				hideKeyboard()
@@ -563,6 +610,13 @@ class MainActivity : ComponentActivity() {
 				go(url)
 				focusContent()
 			})
+		}
+		for (i in 0 until box.childCount) {
+			val r = box.getChildAt(i)
+			r.nextFocusLeftId = r.id
+			r.nextFocusRightId = r.id
+			if (i == 0) r.nextFocusUpId = address.id
+			if (i == box.childCount - 1) r.nextFocusDownId = r.id
 		}
 	}
 
@@ -574,7 +628,9 @@ class MainActivity : ComponentActivity() {
 		row.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
 		row.isFocusable = true
 		row.isClickable = true
+		row.id = View.generateViewId()
 		row.setOnClickListener { onClick() }
+		row.setOnFocusChangeListener { _, has -> if (!has) row.post { leftAddressOrSuggestions() } }
 		val i = ImageView(this)
 		i.setImageResource(icon)
 		i.imageTintList = ColorStateList.valueOf(palette.text2)
@@ -952,8 +1008,9 @@ class MainActivity : ComponentActivity() {
 		if (!cursorActive()) prefs.set(Prefs.KEY_CURSOR, "on")
 		hideSuggestions()
 		address.clearFocus()
-		t.webViewOrNull?.requestFocus()
-		cursor.bringOut()
+		val w = t.webView
+		w.requestFocus()
+		cursor.bringOut(w)
 	}
 
 	private fun showShield() {
@@ -1140,6 +1197,15 @@ class MainActivity : ComponentActivity() {
 			closeScreen()
 			return
 		}
+		val sg = suggestions
+		if (sg != null && sg.findFocus() != null) {
+			address.requestFocus()
+			return
+		}
+		if (sg != null && address.hasFocus() && keyboardUp) {
+			hideKeyboard()
+			return
+		}
 		if (suggestions != null || address.hasFocus()) {
 			hideSuggestions()
 			address.clearFocus()
@@ -1233,6 +1299,12 @@ class MainActivity : ComponentActivity() {
 			}
 			return super.dispatchKeyEvent(event)
 		}
+		val s = suggestions
+		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && address.hasFocus() && s != null && s.childCount > 0) {
+			s.getChildAt(0).requestFocus()
+			return true
+		}
+		if (s != null && s.findFocus() != null) return super.dispatchKeyEvent(event)
 		if (panel != null || screen != null) return super.dispatchKeyEvent(event)
 		// Holding OK on a web page brings the pointer out; letting go then doesn't click. (On Home, holding OK on a
 		// bookmark opens its menu instead.)
@@ -1248,11 +1320,6 @@ class MainActivity : ComponentActivity() {
 				return true
 			}
 		}
-		val s = suggestions
-		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && address.hasFocus() && s != null && s.childCount > 0) {
-			s.getChildAt(0).requestFocus()
-			return true
-		}
 		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && topBar.findFocus() != null && s == null) {
 			focusContent()
 			return true
@@ -1260,7 +1327,7 @@ class MainActivity : ComponentActivity() {
 		val t = current
 		val w = t?.webViewOrNull
 		if (t != null && w != null && !t.isInternal && cursorActive() && w.hasFocus()) {
-			if (cursor.handleKey(event, w) { focusAddress() }) return true
+			if (cursor.handleKey(event, w)) return true
 		}
 		// Up from the top row of Home: the toolbar.
 		if (code == KeyEvent.KEYCODE_DPAD_UP && down && t?.onHome == true) {
