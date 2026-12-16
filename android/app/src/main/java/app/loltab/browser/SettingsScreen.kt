@@ -262,7 +262,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		}
 
 	/** "‹ value ›": OK or ▶ for the next choice, ◀ for the one before. */
-	private fun <T> cycle(title: String, detail: String?, options: List<Pair<T, String>>, get: () -> T, set: (T) -> Unit, dot: Int? = null): RowViews {
+	private fun <T> cycle(title: String, detail: String?, options: List<Pair<T, String>>, get: () -> T, dot: Int? = null, set: (T) -> Unit): RowViews {
 		val v = row(title, detail, dot)
 		fun show() {
 			val cur = get()
@@ -327,7 +327,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		prefCycle(Prefs.KEY_PAGE_ZOOM, "Page size on every site", "How big websites are. A site can have its own size (also: the page size button in the toolbar).", sizes)
 		fun sizeRow(name: String, host: String) {
 			val opts = listOf<Pair<Any, String>>(0 to "Like every site") + sizes
-			cycle(name, host, opts, { prefs.obj(Prefs.KEY_SITE_ZOOM).optInt(host, 0) }) { v ->
+			cycle(name, host, opts, { prefs.obj(Prefs.KEY_SITE_ZOOM).optInt(host, 0) as Any }) { v: Any ->
 				prefs.setSiteZoom(host, (v as Int).takeIf { it > 0 })
 			}
 		}
@@ -401,11 +401,11 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		prefToggle(Prefs.KEY_SB_MARKERS, "Mark the parts on the timeline")
 		val modes = listOf("skip" to "Skip", "show" to "Only mark", "off" to "Off")
 		for ((id, name, about, color) in SB) {
-			cycle(name, about, modes, { prefs.obj(Prefs.KEY_SB_CATEGORIES).optString(id, "off") }, { v ->
+			cycle(name, about, modes, { prefs.obj(Prefs.KEY_SB_CATEGORIES).optString(id, "off") }, Color.parseColor(color)) { v ->
 				val cats = prefs.obj(Prefs.KEY_SB_CATEGORIES)
 				cats.put(id, v)
 				prefs.set(Prefs.KEY_SB_CATEGORIES, cats)
-			}, dot = Color.parseColor(color))
+			}
 		}
 	}
 
