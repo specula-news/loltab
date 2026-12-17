@@ -80,5 +80,14 @@
 		<receiver
 			android:name=".InstallReceiver"
 			android:exported="false" />
+
+		<!-- "Sync all my apps now" in Lolflix or LolTube: Loltab syncs its settings with Li'Server too. -->
+		<receiver
+			android:name=".CloudSyncReceiver"
+			android:exported="true">
+			<intent-filter>
+				<action android:name="app.lolish.action.CLOUD_SYNC" />
+			</intent-filter>
+		</receiver>
 	</application>
 </manifest>

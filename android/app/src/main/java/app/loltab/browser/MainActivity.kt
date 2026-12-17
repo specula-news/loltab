@@ -1686,7 +1686,8 @@ class MainActivity : ComponentActivity() {
 		homeView?.refresh()
 		if (screen is SettingsScreen) openSettings("liserver")
 		refreshChrome()
-		toast("Your settings were loaded from Li’Server")
+		// not over another app when a sync asked by Lolflix or LolTube loaded them in the background
+		if (hasWindowFocus()) toast("Your settings were loaded from Li’Server")
 	}
 
 	fun openSettings(section: String?) {

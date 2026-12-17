@@ -12,7 +12,9 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -39,6 +41,14 @@ object LiSync {
 	private val io = Executors.newSingleThreadExecutor()
 	@Volatile private var applying = false
 	@Volatile private var startupDone = false
+	@Volatile private var lastSmartSync = 0L
+
+	/** The other apps that keep their settings in the same cloud ("Sync all my apps now"). */
+	const val ACTION_SYNC = "app.lolish.action.CLOUD_SYNC"
+	private val OTHER_APPS = listOf("app.lumen.player", "app.loltube.tv")
+
+	/** What Li'Server last said it has (fetched when Settings opens), or null. */
+	@Volatile var lastRemote: Remote? = null
 
 	/** On the main thread after settings came from Li'Server. */
 	var onApplied: (() -> Unit)? = null
@@ -141,8 +151,86 @@ object LiSync {
 
 	private fun forget() {
 		sp.edit().remove("cookie").remove("csrf").remove("user").remove("pass")
-			.putString("where", "local").remove("syncedAt").remove("serverSaved").remove("syncedWhat").apply()
+			.putString("where", "local").remove("syncedAt").remove("serverSaved").remove("syncedWhat")
+			.remove("savedAt").remove("loadedAt").apply()
+		lastRemote = null
 		main.removeCallbacks(uploadJob)
+	}
+
+	// ── The cloud section: what was synced when ─────────────────────────────────
+	/** "17 Dec 2026, 04:20", or [none] for 0. */
+	fun formatTime(ms: Long, none: String = "Never"): String =
+		if (ms <= 0) none else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.ENGLISH).format(Date(ms))
+
+	/** When this TV last saved its settings to the cloud (ms), 0 = never. */
+	val savedAt: Long get() = sp.getLong("savedAt", 0)
+
+	/** When this TV last loaded the cloud's copy (ms), 0 = never. */
+	val loadedAt: Long get() = sp.getLong("loadedAt", 0)
+
+	/** Changed here since the last save or load. */
+	val changedSinceSync: Boolean get() = sp.getLong("localChanged", 0) > sp.getLong("syncedAt", 0)
+
+	/** What travels, for Settings. */
+	fun whatIsSynced(): String {
+		val sites = try {
+			LoltabApp.prefs.obj(Prefs.KEY_SITE_ZOOM).length()
+		} catch (e: Exception) {
+			0
+		}
+		val marks = try {
+			Store.favoritesJson().length()
+		} catch (e: Exception) {
+			0
+		}
+		return "Look, browsing, page sizes" + (if (sites > 0) " ($sites sites)" else "") +
+			", ad blocking, YouTube and SponsorBlock choices, remote settings · $marks bookmark" + (if (marks == 1) "" else "s")
+	}
+
+	/**
+	 * One sync, whichever way is needed: changed here since the last sync → saved to the cloud; else the cloud has a
+	 * newer copy → loaded here; else nothing. Returns what happened, for a message. Off the main thread.
+	 */
+	fun smartSync(): String {
+		if (!signedIn) return "Sign in first"
+		refreshServer()
+		val remote = fetch()
+		lastRemote = remote
+		lastSmartSync = System.currentTimeMillis()
+		return when {
+			changedSinceSync || remote.settings == null -> {
+				upload()
+				"Saved"
+			}
+			remote.saved > sp.getLong("serverSaved", 0) -> {
+				apply(remote)
+				"Loaded the copy from " + SimpleDateFormat("d MMM HH:mm", Locale.ENGLISH).format(Date(remote.saved * 1000))
+			}
+			else -> "Already the same"
+		}
+	}
+
+	/** Asked by another of your apps ("Sync all my apps now"): one smart sync, at most every 30 s. Off the main thread. */
+	fun syncAsked() {
+		if (!::sp.isInitialized || !signedIn) return
+		if (System.currentTimeMillis() - lastSmartSync < 30_000) return
+		try {
+			smartSync()
+		} catch (e: Exception) {
+			Reports.log("cloud sync asked by another app: ${e.message}")
+		}
+	}
+
+	/** Asks Lolflix and LolTube to sync their settings too (each only does it when it is signed in there). */
+	fun askOtherApps(context: Context) {
+		for (pkg in OTHER_APPS) {
+			try {
+				context.sendBroadcast(android.content.Intent(ACTION_SYNC).setPackage(pkg)
+					.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES))
+			} catch (e: Exception) {
+				Reports.log("cloud sync: couldn't ask $pkg: ${e.message}")
+			}
+		}
 	}
 
 	// ── Where the settings are kept ─────────────────────────────────────────────
@@ -179,7 +267,9 @@ object LiSync {
 		} catch (e: Exception) {
 			0L
 		}
-		sp.edit().putLong("serverSaved", saved).putLong("syncedAt", started).putString("syncedWhat", "Saved on Li'Server").apply()
+		sp.edit().putLong("serverSaved", saved).putLong("syncedAt", started).putLong("savedAt", started)
+			.putString("syncedWhat", "Saved on Li'Server").apply()
+		lastRemote = Remote(JSONObject(), if (saved > 0) saved else started / 1000, deviceName())
 	}
 
 	/** Puts the settings and bookmarks from Li'Server on this TV. */
@@ -203,7 +293,9 @@ object LiSync {
 			// The listeners ran inside applyFrom / replaceFavorites (same thread): nothing is sent back.
 			applying = false
 		}
-		sp.edit().putLong("serverSaved", remote.saved).putLong("syncedAt", System.currentTimeMillis()).putString("syncedWhat", "Loaded from Li'Server").apply()
+		val now = System.currentTimeMillis()
+		sp.edit().putLong("serverSaved", remote.saved).putLong("syncedAt", now).putLong("loadedAt", now)
+			.putString("syncedWhat", "Loaded from Li'Server").apply()
 		main.post { onApplied?.invoke() }
 	}
 
@@ -277,19 +369,19 @@ object LiSync {
 
 	/** A call with your session; signs in again once (with the kept password) when the session has ended. */
 	private fun authed(method: String, path: String, body: JSONObject?): Answer {
-		if (!signedIn) throw NeedSignIn("Sign in to Li'Server first (Settings › Li'Server & your settings)")
+		if (!signedIn) throw NeedSignIn("Sign in to Li'Server first (Settings › Cloud (Li'Server))")
 		var a = request(method, path, body)
 		if (a.code == 401 || (a.code == 403 && a.body.contains("CSRF"))) {
 			val pass = sp.getString("pass", null)
 			if (pass.isNullOrEmpty()) {
 				sp.edit().remove("cookie").remove("csrf").apply()
-				throw NeedSignIn("Your Li'Server session ended: sign in again in Settings › Li'Server & your settings")
+				throw NeedSignIn("Your Li'Server session ended: sign in again in Settings › Cloud (Li'Server)")
 			}
 			try {
 				signIn(user, pass)
 			} catch (e: IOException) {
 				sp.edit().remove("cookie").remove("csrf").apply()
-				throw NeedSignIn("Li'Server didn't take your saved sign-in: sign in again in Settings › Li'Server & your settings")
+				throw NeedSignIn("Li'Server didn't take your saved sign-in: sign in again in Settings › Cloud (Li'Server)")
 			}
 			a = request(method, path, body)
 		}
@@ -302,7 +394,7 @@ object LiSync {
 	}
 
 	private fun request(method: String, path: String, body: JSONObject?, login: Boolean = false, withSession: Boolean = true): Answer {
-		val base = base() ?: throw IOException("No Li'Server address: set it in Settings › Li'Server & your settings")
+		val base = base() ?: throw IOException("No Li'Server address: set it in Settings › Cloud (Li'Server)")
 		val c = URL(base + path).openConnection() as HttpURLConnection
 		c.connectTimeout = 10_000
 		c.readTimeout = 20_000

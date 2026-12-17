@@ -37,7 +37,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		Section("youtube", "YouTube", R.drawable.ic_play_box),
 		Section("privacy", "Privacy & data", R.drawable.ic_lock),
 		Section("remote", "Remote & screen", R.drawable.ic_mouse),
-		Section("liserver", "Li’Server & your settings", R.drawable.ic_cloud),
+		Section("liserver", "Cloud (Li’Server)", R.drawable.ic_cloud),
 		Section("about", "Updates & about", R.drawable.ic_info),
 	)
 	private var current = sections.firstOrNull { it.id == start } ?: sections[0]
@@ -438,18 +438,13 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		note("Remote buttons: red or Menu = menu · green = address bar · yellow = tabs · blue = pointer on/off · ▶‖ = play/pause · hold OK on a web page = pointer.")
 	}
 
-	// ── Li'Server: your user there, and where your settings and bookmarks are kept ─────────────
+	// ── Cloud (Li'Server): your user there, what is synced and when ──────────────────────────
 	private fun liserver() {
 		val host = LiSync.base()?.removePrefix("https://")
-		header("Li’Server")
-		val addr = action(
-			"Li’Server address",
-			if (LiSync.address.isEmpty()) "The Li’Server your updates come from (Lolflix’s, or Updates & about › Update server)" else "Typed here",
-			host ?: "Not set",
-		) { editAddress() }
+		header("Cloud (Li’Server)")
 		if (LiSync.signedIn) {
-			action("Signed in as ${LiSync.user}", "On ${host ?: "your Li’Server"}. Your settings there are kept under this user.", "Sign out") {
-				activity.confirm("Sign out of Li’Server?", "Your settings and bookmarks stay on this TV; they are no longer saved on Li’Server.", "Sign out") {
+			action("Account", "${LiSync.user} on ${host ?: "your Li’Server"}", "Sign out") {
+				activity.confirm("Sign out of Li’Server?", "Your settings and bookmarks stay on this TV; they are no longer synced.", "Sign out") {
 					activity.background({ LiSync.signOut() }, null) {
 						activity.toast("Signed out of Li’Server")
 						refresh()
@@ -457,29 +452,86 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 				}
 			}
 		} else {
-			action("Sign in to Li’Server", "With your Li’Server user name and password (the same as on Li’Server’s website)", "Sign in") { signIn { chooseWhere() } }
+			action("Account", "Not signed in · your Li’Server user name and password (the same as on its website)", "Sign in") {
+				signIn { refresh() }
+			}
 		}
-		header("Your settings")
+		val addr = action(
+			"Li’Server address",
+			if (LiSync.address.isEmpty()) "The Li’Server your updates come from (Lolflix’s, or Updates & about › Update server)" else "Typed here",
+			host ?: "Not set",
+		) { editAddress() }
 		action(
-			"Where your settings are kept",
-			"On Li’Server they and your bookmarks follow your user to every TV with Loltab, saved a few seconds after each change",
-			if (LiSync.onServer) "On Li’Server" else "On this TV only",
-		) { chooseWhere() }
-		if (LiSync.signedIn) {
-			action("Save to Li’Server now", LiSync.statusLine(), "Save") { v ->
-				v.value.text = "Saving…"
-				activity.background({ LiSync.upload() }, { e ->
-					v.value.text = "Save"
-					activity.toast(e.message ?: "Li’Server couldn’t be reached")
-				}) {
-					activity.toast("Your settings are saved on Li’Server")
+			"Sync automatically",
+			"On: saved to the cloud a few seconds after each change, and a newer copy is taken when Loltab starts. Off: this TV only.",
+			if (LiSync.onServer) "On" else "Off",
+		) {
+			if (LiSync.onServer) {
+				LiSync.keepLocal()
+				activity.toast("Settings are kept on this TV only")
+				refresh()
+			} else if (!LiSync.signedIn) {
+				signIn { keepOnServer() }
+			} else {
+				keepOnServer()
+			}
+		}
+		val saved = row("Saved from this TV", if (LiSync.changedSinceSync && LiSync.savedAt > 0) "Changed here since then" else null)
+		saved.value.text = LiSync.formatTime(LiSync.savedAt)
+		saved.value.setTextColor(p.text2)
+		val newest = row("Newest copy on Li’Server", null)
+		newest.value.setTextColor(p.text2)
+		newest.value.text = if (LiSync.signedIn) "Looking…" else "Sign in to see"
+		LiSync.lastRemote?.let { newest.value.text = copyText(it) }
+		val loaded = row("Loaded on this TV", null)
+		loaded.value.text = LiSync.formatTime(LiSync.loadedAt)
+		loaded.value.setTextColor(p.text2)
+		row("What is synced", LiSync.whatIsSynced())
+		note("Never synced: cookies, history, open tabs, passwords, the update server. Every Li’Server user has their own copy.")
+		header("Cloud actions")
+		action("Save to cloud now", "This TV’s settings and bookmarks replace the copy on Li’Server", "Save") { v ->
+			if (!LiSync.signedIn) {
+				signIn { refresh() }
+				return@action
+			}
+			v.value.text = "Saving…"
+			activity.background({ LiSync.upload() }, { e ->
+				v.value.text = "Save"
+				activity.toast(e.message ?: "Li’Server couldn’t be reached")
+			}) {
+				activity.toast("Saved")
+				refresh()
+			}
+		}
+		action("Load from cloud", "The copy on Li’Server replaces this TV’s settings and bookmarks (asks first)", "Load") {
+			if (!LiSync.signedIn) signIn { refresh() } else loadFromServer()
+		}
+		action("Sync all my apps now", "Loltab, Lolflix and LolTube each save their changes or take the newer copy (the others only when signed in there)", "Sync") { v ->
+			if (!LiSync.signedIn) {
+				activity.toast("Sign in first")
+				return@action
+			}
+			v.value.text = "Syncing…"
+			LiSync.askOtherApps(activity)
+			activity.background({ LiSync.smartSync() }, { e ->
+				v.value.text = "Sync"
+				activity.toast(e.message ?: "Li’Server couldn’t be reached")
+			}) { what ->
+				// a loaded copy reopens Settings by itself (and says so)
+				if (!what.startsWith("Loaded")) {
+					activity.toast(what)
 					refresh()
 				}
 			}
-			action("Load from Li’Server", "Puts the settings and bookmarks saved there on this TV (replaces this TV’s)", "Load") { loadFromServer() }
 		}
-		note("Kept there: look, browsing, page sizes, ad blocking, YouTube and SponsorBlock choices, remote settings and your bookmarks. " +
-			"Never cookies, history, passwords or open tabs. Every Li’Server user has their own. The update server stays on each TV.")
+		if (LiSync.signedIn) {
+			activity.background({
+				LiSync.refreshServer()
+				LiSync.fetch().also { LiSync.lastRemote = it }
+			}, { e -> if (newest.value.isAttachedToWindow) newest.value.text = e.message?.take(40) ?: "Couldn’t look" }) { r ->
+				if (newest.value.isAttachedToWindow) newest.value.text = copyText(r)
+			}
+		}
 		if (host == null && LiSync.address.isEmpty()) {
 			activity.background({
 				LiSync.refreshServer()
@@ -487,6 +539,11 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			}, { }) { b -> if (b != null) addr.value.text = b.removePrefix("https://") }
 		}
 	}
+
+	/** "17 Dec 2026, 04:12 · TCL TV", or "None yet". */
+	private fun copyText(r: LiSync.Remote): String =
+		if (r.settings == null || r.saved <= 0) "None yet"
+		else LiSync.formatTime(r.saved * 1000) + (if (r.device.isNotBlank()) " · ${r.device.take(24)}" else "")
 
 	private fun editAddress() {
 		activity.askText("Li’Server address", "https://your-server:5000 (empty: the one updates come from)", LiSync.address) { typed ->
@@ -581,9 +638,10 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 				activity.toast("Li’Server has no settings saved for ${LiSync.user} yet")
 				return@background
 			}
-			val from = savedFrom(remote)
-			activity.confirm("Replace this TV’s settings?", "With the settings and bookmarks saved on Li’Server" + (if (from.isEmpty()) "." else " ($from)."), "Load") {
-				activity.background({ LiSync.apply(remote) }, null) { }
+			LiSync.lastRemote = remote
+			activity.confirm("Load the copy from ${copyText(remote)}?", "The settings and bookmarks saved on Li’Server replace this TV’s.", "Load") {
+				// Loltab then shows Settings again with the loaded settings (and says so)
+				activity.background({ LiSync.apply(remote) }, { e -> activity.toast(e.message ?: "Couldn’t load it") }) { }
 			}
 		}
 	}
