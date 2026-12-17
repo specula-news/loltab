@@ -16,6 +16,8 @@ class LoltabApp : Application() {
 		prefs = Prefs(this)
 		Stats.init(this)
 		Store.init(this)
+		Reports.init(this)
+		LiSync.init(this, prefs)
 		Blocker.start(this, prefs)
 		// Service workers fetch on their own; their requests go through the blocker too.
 		ServiceWorkers.install()

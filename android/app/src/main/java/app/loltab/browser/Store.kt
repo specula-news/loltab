@@ -17,6 +17,10 @@ object Store {
 	@Volatile
 	private var historySavePending = false
 
+	/** Told after any change to the bookmarks (Li'Server keeps them when your settings are kept there). */
+	@Volatile
+	var onFavoritesChanged: (() -> Unit)? = null
+
 	fun init(context: Context) {
 		dir = context.filesDir
 		File(dir, "icons").mkdirs()
@@ -187,9 +191,24 @@ object Store {
 		}
 	}
 
+	/** All bookmarks at once (from Li'Server): name and address, in this order. */
+	fun replaceFavorites(list: List<Pair<String, String>>) {
+		synchronized(this) {
+			val out = JSONArray()
+			val seen = HashSet<String>()
+			for ((title, url) in list) {
+				if (!seen.add(url)) continue
+				out.put(JSONObject().put("title", title.ifBlank { url.substringAfter("://").substringBefore('/') }).put("url", url))
+			}
+			favorites = out
+			saveFavorites()
+		}
+	}
+
 	private fun saveFavorites() {
 		val text = favorites.toString()
 		io.execute { writeFile("favorites.json", text) }
+		onFavoritesChanged?.invoke()
 	}
 
 	// ── Site icons ───────────────────────────────────────────────────────────────────────────

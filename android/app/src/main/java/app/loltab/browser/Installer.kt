@@ -138,6 +138,7 @@ class InstallReceiver : BroadcastReceiver() {
 			else -> {
 				val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "error $status"
 				Toast.makeText(context, "Installation failed: $message", Toast.LENGTH_LONG).show()
+				Reports.problem("install failed", message)
 			}
 		}
 	}

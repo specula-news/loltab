@@ -37,6 +37,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		Section("youtube", "YouTube", R.drawable.ic_play_box),
 		Section("privacy", "Privacy & data", R.drawable.ic_lock),
 		Section("remote", "Remote & screen", R.drawable.ic_mouse),
+		Section("liserver", "Li’Server & your settings", R.drawable.ic_cloud),
 		Section("about", "Updates & about", R.drawable.ic_info),
 	)
 	private var current = sections.firstOrNull { it.id == start } ?: sections[0]
@@ -174,6 +175,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			"youtube" -> youtube()
 			"privacy" -> privacy()
 			"remote" -> remote()
+			"liserver" -> liserver()
 			"about" -> about()
 		}
 		rowsScroll.scrollTo(0, 0)
@@ -436,6 +438,161 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		note("Remote buttons: red or Menu = menu · green = address bar · yellow = tabs · blue = pointer on/off · ▶‖ = play/pause · hold OK on a web page = pointer.")
 	}
 
+	// ── Li'Server: your user there, and where your settings and bookmarks are kept ─────────────
+	private fun liserver() {
+		val host = LiSync.base()?.removePrefix("https://")
+		header("Li’Server")
+		val addr = action(
+			"Li’Server address",
+			if (LiSync.address.isEmpty()) "The Li’Server your updates come from (Lolflix’s, or Updates & about › Update server)" else "Typed here",
+			host ?: "Not set",
+		) { editAddress() }
+		if (LiSync.signedIn) {
+			action("Signed in as ${LiSync.user}", "On ${host ?: "your Li’Server"}. Your settings there are kept under this user.", "Sign out") {
+				activity.confirm("Sign out of Li’Server?", "Your settings and bookmarks stay on this TV; they are no longer saved on Li’Server.", "Sign out") {
+					activity.background({ LiSync.signOut() }, null) {
+						activity.toast("Signed out of Li’Server")
+						refresh()
+					}
+				}
+			}
+		} else {
+			action("Sign in to Li’Server", "With your Li’Server user name and password (the same as on Li’Server’s website)", "Sign in") { signIn { chooseWhere() } }
+		}
+		header("Your settings")
+		action(
+			"Where your settings are kept",
+			"On Li’Server they and your bookmarks follow your user to every TV with Loltab, saved a few seconds after each change",
+			if (LiSync.onServer) "On Li’Server" else "On this TV only",
+		) { chooseWhere() }
+		if (LiSync.signedIn) {
+			action("Save to Li’Server now", LiSync.statusLine(), "Save") { v ->
+				v.value.text = "Saving…"
+				activity.background({ LiSync.upload() }, { e ->
+					v.value.text = "Save"
+					activity.toast(e.message ?: "Li’Server couldn’t be reached")
+				}) {
+					activity.toast("Your settings are saved on Li’Server")
+					refresh()
+				}
+			}
+			action("Load from Li’Server", "Puts the settings and bookmarks saved there on this TV (replaces this TV’s)", "Load") { loadFromServer() }
+		}
+		note("Kept there: look, browsing, page sizes, ad blocking, YouTube and SponsorBlock choices, remote settings and your bookmarks. " +
+			"Never cookies, history, passwords or open tabs. Every Li’Server user has their own. The update server stays on each TV.")
+		if (host == null && LiSync.address.isEmpty()) {
+			activity.background({
+				LiSync.refreshServer()
+				LiSync.base()
+			}, { }) { b -> if (b != null) addr.value.text = b.removePrefix("https://") }
+		}
+	}
+
+	private fun editAddress() {
+		activity.askText("Li’Server address", "https://your-server:5000 (empty: the one updates come from)", LiSync.address) { typed ->
+			val t = typed.trim()
+			if (t.isNotEmpty() && UpdateServer.httpsBase(t) == null) {
+				activity.toast("Use an https address, like https://example.com:5000")
+				return@askText
+			}
+			LiSync.setAddress(t)
+			activity.background({ LiSync.refreshServer() }, { }) { refresh() }
+		}
+	}
+
+	/** User name, then password; [then] runs once signed in. */
+	private fun signIn(then: (() -> Unit)? = null) {
+		activity.background({
+			LiSync.refreshServer()
+			LiSync.base()
+		}, { }) { b ->
+			if (b == null) {
+				activity.toast("Set your Li’Server’s address first")
+				editAddress()
+				return@background
+			}
+			activity.askText("Li’Server user name", "Your user on ${b.removePrefix("https://")}", LiSync.user) { name ->
+				val who = name.trim()
+				if (who.isEmpty()) return@askText
+				activity.askText("Password for $who", "Password (only sent to your Li’Server)", "", password = true) { pass ->
+					if (pass.isEmpty()) return@askText
+					activity.toast("Signing in…")
+					activity.background({ LiSync.signIn(who, pass) }, { e -> activity.toast(e.message ?: "Couldn’t sign in") }) { user ->
+						activity.toast("Signed in to Li’Server as $user")
+						refresh()
+						then?.invoke()
+					}
+				}
+			}
+		}
+	}
+
+	private fun chooseWhere() {
+		val user = LiSync.user
+		activity.choices("Where your settings are kept", listOf(
+			(if (!LiSync.onServer) "✓  " else "") + "On this TV only" to {
+				LiSync.keepLocal()
+				refresh()
+			},
+			(if (LiSync.onServer) "✓  " else "") + (if (LiSync.signedIn) "On Li’Server ($user)" else "On Li’Server (sign in first)") to {
+				if (!LiSync.signedIn) signIn { keepOnServer() } else keepOnServer()
+			},
+		))
+	}
+
+	/** Switching to Li'Server: when it already has settings for you (from another TV), you choose which to keep. */
+	private fun keepOnServer() {
+		activity.background({ LiSync.fetch() }, { e -> activity.toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->
+			if (remote.settings == null) {
+				activity.background({
+					LiSync.keepOnServer()
+					LiSync.upload()
+				}, null) {
+					activity.toast("Your settings are now kept on Li’Server")
+					refresh()
+				}
+				return@background
+			}
+			val from = savedFrom(remote)
+			activity.choices("Li’Server already has settings for ${LiSync.user}" + (if (from.isEmpty()) "" else " (saved from $from)"), listOf(
+				"Use the ones on Li’Server" to {
+					activity.background({
+						LiSync.keepOnServer()
+						LiSync.apply(remote)
+					}, null) { }
+				},
+				"Keep this TV’s and save them there" to {
+					activity.background({
+						LiSync.keepOnServer()
+						LiSync.upload()
+					}, null) {
+						activity.toast("This TV’s settings are saved on Li’Server")
+						refresh()
+					}
+				},
+				"Cancel" to { },
+			))
+		}
+	}
+
+	private fun loadFromServer() {
+		activity.background({ LiSync.fetch() }, { e -> activity.toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->
+			if (remote.settings == null) {
+				activity.toast("Li’Server has no settings saved for ${LiSync.user} yet")
+				return@background
+			}
+			val from = savedFrom(remote)
+			activity.confirm("Replace this TV’s settings?", "With the settings and bookmarks saved on Li’Server" + (if (from.isEmpty()) "." else " ($from)."), "Load") {
+				activity.background({ LiSync.apply(remote) }, null) { }
+			}
+		}
+	}
+
+	private fun savedFrom(r: LiSync.Remote): String = listOf(
+		r.device,
+		if (r.saved > 0) DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(r.saved * 1000)) else "",
+	).filter { it.isNotBlank() }.joinToString(", ")
+
 	private fun about() {
 		val r = row("Loltab ${BuildConfig.VERSION_NAME}", "The Lolish browser: Loltube’s look, without ads")
 		r.value.text = "specula-news/Loltab"
@@ -490,6 +647,15 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		val u = activity.updateInfoNow()
 		installRow.row.visibility = if (u?.optBoolean("newer") == true) View.VISIBLE else View.GONE
 		status = note(statusText(u))
+		action("Send a report", "What went wrong lately (pages that didn’t load, crashes, failed updates) goes to your Li’Server; nothing personal", "Send") { v ->
+			v.value.text = "Sending…"
+			Reports.sendNow { error ->
+				activity.runOnUiThread {
+					v.value.text = if (error == null) "Sent" else "Send"
+					if (error != null) activity.toast("Couldn’t send it: $error")
+				}
+			}
+		}
 		header("What Loltab has done for you")
 		val st = Stats.toJson()
 		note("${HomeView.fmt(st.optLong("blocked"))} ads and trackers blocked · ${HomeView.fmt(st.optLong("popups"))} pop-ups stopped · " +

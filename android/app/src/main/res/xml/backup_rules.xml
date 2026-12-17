@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's backups: everything as before, except the Li'Server sign-in and this TV's id (they stay on this TV). -->
+<full-backup-content>
+	<exclude domain="sharedpref" path="loltab_liserver.xml" />
+	<exclude domain="sharedpref" path="loltab_device.xml" />
+</full-backup-content>

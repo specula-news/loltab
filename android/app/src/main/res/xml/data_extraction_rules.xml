@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer: backups and moving to a new device leave out the Li'Server sign-in and this TV's id. -->
+<data-extraction-rules>
+	<cloud-backup>
+		<exclude domain="sharedpref" path="loltab_liserver.xml" />
+		<exclude domain="sharedpref" path="loltab_device.xml" />
+	</cloud-backup>
+	<device-transfer>
+		<exclude domain="sharedpref" path="loltab_liserver.xml" />
+		<exclude domain="sharedpref" path="loltab_device.xml" />
+	</device-transfer>
+</data-extraction-rules>

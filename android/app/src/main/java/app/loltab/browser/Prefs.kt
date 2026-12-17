@@ -84,6 +84,38 @@ class Prefs(context: Context) {
 		listeners.add(listener)
 	}
 
+	/**
+	 * Settings from elsewhere (Li'Server): every known key in [from] except [skip], checked like [set], written at
+	 * once; the listeners hear only about the keys that changed. Returns those keys.
+	 */
+	fun applyFrom(from: JSONObject, skip: Set<String>): List<String> {
+		val changed = ArrayList<String>()
+		synchronized(this) {
+			val d = defaults()
+			val keys = from.keys()
+			while (keys.hasNext()) {
+				val key = keys.next()
+				if (key in skip) continue
+				val def = d.opt(key) ?: continue
+				val value = from.opt(key)
+				val v: Any = when (def) {
+					is Boolean -> value == true || value?.toString() == "true"
+					is Int -> (value as? Number)?.toInt() ?: value?.toString()?.toIntOrNull() ?: continue
+					is Long -> (value as? Number)?.toLong() ?: value?.toString()?.toLongOrNull() ?: continue
+					is JSONObject -> value as? JSONObject ?: continue
+					is JSONArray -> value as? JSONArray ?: continue
+					else -> value?.toString() ?: continue
+				}
+				if (data.opt(key)?.toString() == v.toString()) continue
+				data.put(key, v)
+				changed.add(key)
+			}
+			if (changed.isNotEmpty()) sp.edit().putString(KEY_SETTINGS, data.toString()).apply()
+		}
+		for (key in changed) for (l in listeners.toList()) l(key)
+		return changed
+	}
+
 	/** The page size for [host]: its own, or the one for every site (50–200 %). */
 	fun zoomFor(host: String?): Int {
 		val own = siteKey(host)?.let { obj(KEY_SITE_ZOOM).optInt(it, 0) } ?: 0

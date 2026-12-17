@@ -164,7 +164,15 @@ class MainActivity : ComponentActivity() {
 				if (t != null && t.onHome && t.webViewOrNull == null) t.webView
 			}, 500)
 		}
-		if (crash != null) toast(getString(R.string.stopped_last_time))
+		if (crash != null) {
+			toast(getString(R.string.stopped_last_time))
+			Reports.crash(crash)
+		}
+		// Settings kept on Li'Server: the newer copy (from another TV) at start; a hello to Li'Server a little later.
+		LiSync.onApplied = { if (!isFinishing && !isDestroyed) onSettingsLoaded() }
+		LiSync.onMessage = { if (!isFinishing && !isDestroyed) toast(it) }
+		Thread { LiSync.startupSync() }.start()
+		main.postDelayed({ Reports.hello() }, 10_000)
 
 		if (prefs.bool(Prefs.KEY_AUTO_UPDATE) && System.currentTimeMillis() - prefs.long(Prefs.KEY_LAST_UPDATE_CHECK) > 20 * 3600_000L) {
 			Thread {
@@ -1673,6 +1681,14 @@ class MainActivity : ComponentActivity() {
 		screen = v
 	}
 
+	/** Settings and bookmarks came from Li'Server: Home and an open Settings screen show them. */
+	private fun onSettingsLoaded() {
+		homeView?.refresh()
+		if (screen is SettingsScreen) openSettings("liserver")
+		refreshChrome()
+		toast("Your settings were loaded from Li’Server")
+	}
+
 	fun openSettings(section: String?) {
 		val s = SettingsScreen(this, ui, section)
 		showScreen(s)
@@ -1781,7 +1797,7 @@ class MainActivity : ComponentActivity() {
 	private fun centered(width: Int): FrameLayout.LayoutParams = FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
 
 	/** A line of text to type (an address, a name). */
-	fun askText(title: String, hint: String, initial: String, onDone: (String) -> Unit) {
+	fun askText(title: String, hint: String, initial: String, password: Boolean = false, onDone: (String) -> Unit) {
 		val box = dropdown()
 		box.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(16))
 		box.addView(ui.text(title, 22f, palette.text, ui.display))
@@ -1794,7 +1810,8 @@ class MainActivity : ComponentActivity() {
 		edit.typeface = ui.sans
 		edit.textSize = ui.sp(17f)
 		edit.isSingleLine = true
-		edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+		edit.inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+		else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
 		edit.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
 		edit.background = ui.focusBg(palette.surface2, 14f)
 		edit.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
@@ -1889,7 +1906,10 @@ class MainActivity : ComponentActivity() {
 					if (e.message == "permission") {
 						toast("Allow Loltab to install apps, then press Install again")
 						openInstallPermission()
-					} else toast(e.message ?: "The update didn't download")
+					} else {
+						toast(e.message ?: "The update didn't download")
+						Reports.problem("update failed", e.message ?: e.toString())
+					}
 					homeView?.showUpdate(updateInfo)
 				}
 			}

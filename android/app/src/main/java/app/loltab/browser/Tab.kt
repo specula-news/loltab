@@ -480,6 +480,7 @@ class Tab(
 			if (error.description?.contains("ERR_ABORTED") == true) return
 			val target = request.url.toString()
 			if (Uri.parse(target).host == Blocker.ASSET_HOST) return
+			Reports.log("page didn't load: ${request.url.host} (${error.description ?: "error $code"})")
 			showError(target, error.description?.toString() ?: "Error $code")
 		}
 
@@ -494,6 +495,7 @@ class Tab(
 
 		override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
 			// The page ran out of memory or crashed: start this tab again instead of closing Loltab.
+			Reports.problem("page crashed", "the page engine stopped on ${Uri.parse(url).host ?: "a page"} (crash or out of memory)")
 			activity.runOnUiThread { restartWebView() }
 			return true
 		}
