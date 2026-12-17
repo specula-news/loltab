@@ -122,7 +122,9 @@ object Scripts {
 		val gen = Blocker.generation
 		pageBuilt?.let { (g, s) -> if (g == gen) return s }
 		val src = pageSource ?: asset(context, "loltab.js").also { pageSource = it }
-		val s = src.replace("/*GENERIC*/[]", Blocker.genericJson)
+		// TV: double OK on a video makes it full screen (on phones a double tap is the site's own business)
+		val tv = (context as? MainActivity)?.isTvDevice == true
+		val s = src.replace("/*GENERIC*/[]", Blocker.genericJson).replace("/*TV*/false", tv.toString())
 		pageBuilt = Pair(gen, s)
 		return s
 	}

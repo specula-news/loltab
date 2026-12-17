@@ -34,6 +34,8 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	private lateinit var search: View
 	private lateinit var searchHint: TextView
 	private lateinit var tiles: LinearLayout
+	private lateinit var recentHead: View
+	private lateinit var recent: LinearLayout
 	private lateinit var stats: LinearLayout
 	private lateinit var updateBox: LinearLayout
 	private lateinit var updateTitle: TextView
@@ -119,6 +121,17 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		tiles.orientation = LinearLayout.VERTICAL
 		column.addView(tiles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
 
+		// Recently visited sites (one tile per site, newest first).
+		val rh = LinearLayout(activity)
+		rh.gravity = Gravity.CENTER_VERTICAL
+		rh.addView(ui.text("Recently visited", 18f, p.text, ui.sansBold))
+		rh.addView(ui.text("   Hold OK on one to bookmark it or take it away", 12f, p.text3))
+		recentHead = rh
+		column.addView(rh, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
+		recent = LinearLayout(activity)
+		recent.orientation = LinearLayout.VERTICAL
+		column.addView(recent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
+
 		// Loltab Shield.
 		column.addView(ui.text("Loltab Shield", 18f, p.text, ui.sansBold), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
 		stats = LinearLayout(activity)
@@ -143,6 +156,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		sub.text = if (blocked > 0) "Ad-free browsing: ${fmt(blocked)} ads and trackers blocked so far." else "Ad-free browsing, in the Lolish look."
 		searchHint.text = "Search ${activity.engineName()} or type a web address"
 		buildTiles()
+		buildRecent()
 		buildStats(st)
 		showUpdate(activity.updateInfoNow())
 	}
@@ -176,6 +190,41 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		if (hadFocus) firstTile?.requestFocus()
 	}
 
+	/** The sites visited last: one per site (the newest page of it), up to two rows. */
+	private fun buildRecent() {
+		val hadFocus = recent.findFocus() != null
+		recent.removeAllViews()
+		val screenDp = resources.configuration.screenWidthDp / ui.scale
+		val cols = max(2, ((screenDp - 72) / 150).toInt())
+		val hist = Store.historyJson(null, 400)
+		val seen = HashSet<String>()
+		val items = ArrayList<Pair<String, String>>()
+		for (i in 0 until hist.length()) {
+			val h = hist.optJSONObject(i) ?: continue
+			val url = h.optString("url")
+			val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: continue
+			if (host.isEmpty() || !seen.add(host)) continue
+			items.add(h.optString("title") to url)
+			if (items.size >= cols * 2) break
+		}
+		recentHead.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+		var row: LinearLayout? = null
+		items.forEachIndexed { i, (title, url) ->
+			if (i % cols == 0) {
+				row = LinearLayout(activity).also {
+					recent.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(12) })
+				}
+			}
+			val host = Uri.parse(url).host.orEmpty().removePrefix("www.")
+			// a page title is long ("Article – Site"); the site's name fits the tile better
+			val tile = bookmarkTile(host, url, recentTile = true, longTitle = title)
+			row?.addView(tile, LinearLayout.LayoutParams(0, ui.dp(116), 1f).apply { if (i % cols != 0) marginStart = ui.dp(12) })
+		}
+		val rest = (cols - items.size % cols) % cols
+		if (items.isNotEmpty()) repeat(rest) { row?.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(12) }) }
+		if (hadFocus) (recent.getChildAt(0) as? ViewGroup)?.getChildAt(0)?.requestFocus()
+	}
+
 	private fun tileFrame(): FrameLayout {
 		val t = FrameLayout(activity)
 		t.isFocusable = true
@@ -191,7 +240,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		return t
 	}
 
-	private fun bookmarkTile(title: String, url: String): View {
+	private fun bookmarkTile(title: String, url: String, recentTile: Boolean = false, longTitle: String = ""): View {
 		val t = tileFrame()
 		val inner = LinearLayout(activity)
 		inner.orientation = LinearLayout.VERTICAL
@@ -207,10 +256,10 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		label.gravity = Gravity.CENTER
 		inner.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
 		t.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-		t.contentDescription = name
+		t.contentDescription = if (recentTile && longTitle.isNotBlank()) "$name, $longTitle" else name
 		t.setOnClickListener { activity.go(url) }
 		t.setOnLongClickListener {
-			activity.bookmarkMenu(name, url)
+			if (recentTile) activity.recentMenu(name, longTitle, url) else activity.bookmarkMenu(name, url)
 			true
 		}
 		return t

@@ -12,6 +12,7 @@
 	if (!/^https?:$/.test(location.protocol) || host === 'appassets.androidplatform.net') return;
 
 	var GENERIC = /*GENERIC*/[];
+	var TV = /*TV*/false; // Loltab on a TV (remote and pointer)
 	var top = host;
 	try {
 		if (location.ancestorOrigins && location.ancestorOrigins.length) {
@@ -212,5 +213,218 @@
 		};
 		if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', begin, { once: true });
 		else begin();
+	}
+
+	// ── "Get the app" banners and "open in the app" prompts ───────────────────────────────
+	// Sites push their app at phones and tablets; in Loltab the web site is the point. Their banners are hidden,
+	// links that only open an app are hidden, and a dialog that asks "app or browser?" is answered "browser".
+	var APP_BANNERS = ['smartbanner', 'smart-banner', 'smart-app-banner', 'app-banner', 'appbanner', 'open-in-app',
+		'openinapp', 'open-app-banner', 'app-download-banner', 'download-app-banner', 'get-the-app', 'install-app-banner',
+		'app-promo-banner', 'xpromo'];
+	var appRules = [];
+	APP_BANNERS.forEach(function (k) {
+		appRules.push('[class*="' + k + '" i]:not(html):not(body)', '[id*="' + k + '" i]:not(html):not(body)');
+	});
+	appRules.push('a[href^="intent:"]', 'a[href^="market:"]');
+	var appSheet = new Sheet();
+	appSheet.set(rules(appRules));
+
+	var CONTINUE = /^(continue|stay|keep browsing|keep using|use|go to|view)( (in|on|with|to|the))*( mobile)? (browser|website|web site|web|site)\b|^(forts\u00e4tt|stanna|anv\u00e4nd) (i|p\u00e5) (webbl\u00e4saren|webben|webbplatsen|sajten)|^not now$|^inte nu$|^no,? thanks$|^nej tack$|^maybe later$|^kanske senare$/i;
+	var APPISH = /\bapp(en|s|ar)?\b|google play|app store|play butik/i;
+	function sweepAppDialogs() {
+		var els = document.querySelectorAll('button,a,[role="button"]');
+		for (var i = 0; i < els.length && i < 3000; i++) {
+			var el = els[i];
+			if (el.__loltabTried) continue;
+			var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+			if (!t || t.length > 40 || !CONTINUE.test(t)) continue;
+			var r = el.getBoundingClientRect();
+			if (!r.width || !r.height) continue;
+			var box = el.parentElement, appish = false;
+			for (var k = 0; k < 7 && box && box !== document.body; k++, box = box.parentElement) {
+				if (APPISH.test((box.innerText || '').slice(0, 800))) {
+					appish = true;
+					break;
+				}
+			}
+			if (!appish) continue;
+			el.__loltabTried = true;
+			try {
+				el.click();
+			} catch (e) {
+				/* the page's own business */
+			}
+		}
+	}
+	(function watchAppDialogs() {
+		var until = Date.now() + 30000, queued = 0;
+		function later() {
+			if (queued || Date.now() > until) return;
+			queued = setTimeout(function () {
+				queued = 0;
+				sweepAppDialogs();
+			}, 700);
+		}
+		function start() {
+			sweepAppDialogs();
+			attach(appSheet);
+			try {
+				var mo = new MutationObserver(function () {
+					if (Date.now() > until) mo.disconnect();
+					else later();
+				});
+				mo.observe(document.documentElement, { childList: true, subtree: true });
+			} catch (e) {
+				/* no observer, no sweeping */
+			}
+		}
+		if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+		else start();
+	})();
+
+	// ── Video and the remote ───────────────────────────────────────────────────────────────
+	// window.__loltabMedia('toggle' | '10' | '-10'): play/pause or jump on the video you watch (the one in full
+	// screen, else the playing or biggest one). A player in a frame gets the order passed on. Returns
+	// "p|time|length" (paused) or "r|time|length" (playing), "f" when it went to a frame, "" without a video.
+	function videosIn(rootEl) {
+		if (!rootEl) return [];
+		if (rootEl.tagName === 'VIDEO') return [rootEl];
+		return rootEl.querySelectorAll ? [].slice.call(rootEl.querySelectorAll('video')) : [];
+	}
+	function bestVideo() {
+		var fs = document.fullscreenElement || document.webkitFullscreenElement;
+		var list = fs ? videosIn(fs) : videosIn(document);
+		var best = null, score = 0;
+		for (var i = 0; i < list.length; i++) {
+			var v = list[i], r = v.getBoundingClientRect();
+			var a = r.width * r.height;
+			if (!a) continue;
+			if (!v.paused) a *= 4;
+			if (a > score) {
+				score = a;
+				best = v;
+			}
+		}
+		return best;
+	}
+	function toFrames(a, only) {
+		var sent = false;
+		var targets = only ? [only] : [].slice.call(document.querySelectorAll('iframe'));
+		for (var i = 0; i < targets.length; i++) {
+			try {
+				var r = targets[i].getBoundingClientRect();
+				if (!only && (!r.width || !r.height)) continue;
+				targets[i].contentWindow.postMessage({ __loltabMedia: a }, '*');
+				sent = true;
+			} catch (e) {
+				/* gone */
+			}
+		}
+		return sent;
+	}
+	function media(a) {
+		if (a !== 'toggle' && !/^-?\d+$/.test(String(a))) return '';
+		var fs = document.fullscreenElement || document.webkitFullscreenElement;
+		if (fs && fs.tagName === 'IFRAME') return toFrames(a, fs) ? 'f' : '';
+		var v = bestVideo();
+		if (!v) return toFrames(a) ? 'f' : '';
+		if (a === 'toggle') {
+			if (v.paused) {
+				var p = v.play();
+				if (p && p.catch) p.catch(function () {});
+			} else v.pause();
+		} else {
+			var end = isFinite(v.duration) ? v.duration - 0.5 : Infinity;
+			v.currentTime = Math.max(0, Math.min(end, v.currentTime + Number(a)));
+		}
+		return (v.paused ? 'p' : 'r') + '|' + Math.floor(v.currentTime) + '|' + Math.floor(isFinite(v.duration) ? v.duration : 0);
+	}
+	window.__loltabMedia = media;
+	window.addEventListener('message', function (e) {
+		var d = e.data;
+		if (d && typeof d === 'object' && typeof d.__loltabMedia === 'string') media(d.__loltabMedia);
+	});
+
+	// TV: two OKs in a row on a video (the pointer taps twice) = that video in full screen. The second tap is
+	// the "click" that browsers require before a page may go full screen; it doesn't reach the player, and a
+	// pause the first tap caused is undone.
+	if (TV) {
+		var lastUp = 0, lastX = 0, lastY = 0, swallowUntil = 0, lastPause = null;
+		document.addEventListener('pause', function (e) {
+			lastPause = { v: e.target, t: Date.now() };
+		}, true);
+		var videoAt = function (x, y) {
+			var els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+			for (var i = 0; i < els.length; i++) if (els[i].tagName === 'VIDEO') return els[i];
+			for (var j = 0; j < els.length && j < 12; j++) {
+				var list = videosIn(els[j]);
+				for (var k = 0; k < list.length; k++) {
+					var r = list[k].getBoundingClientRect();
+					if (r.width && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return list[k];
+				}
+			}
+			return null;
+		};
+		var fullScreen = function (v) {
+			if (/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) {
+				var b = document.querySelector('.ytp-fullscreen-button');
+				if (b) {
+					b.click();
+					return true;
+				}
+			}
+			// the player box around the video (with the site's own controls), else the video itself
+			var vr = v.getBoundingClientRect(), box = v, up = v.parentElement;
+			while (up && up !== document.body && up !== document.documentElement) {
+				var r = up.getBoundingClientRect();
+				if (r.width <= vr.width * 1.15 + 2 && r.height <= vr.height * 1.4 + 2) {
+					box = up;
+					up = up.parentElement;
+				} else break;
+			}
+			var go = box.requestFullscreen || box.webkitRequestFullscreen || v.requestFullscreen || v.webkitEnterFullscreen;
+			if (!go) return false;
+			try {
+				var p = go.call(box.requestFullscreen || box.webkitRequestFullscreen ? box : v);
+				if (p && p.catch) p.catch(function () {
+					try {
+						v.requestFullscreen();
+					} catch (e2) {
+						/* not allowed */
+					}
+				});
+				return true;
+			} catch (e) {
+				return false;
+			}
+		};
+		var onUp = function (e) {
+			if (e.pointerType && e.pointerType !== 'touch') return;
+			var now = Date.now();
+			var twice = now - lastUp < 450 && Math.abs(e.clientX - lastX) < 48 && Math.abs(e.clientY - lastY) < 48;
+			lastUp = twice ? 0 : now;
+			lastX = e.clientX;
+			lastY = e.clientY;
+			if (!twice || document.fullscreenElement || document.webkitFullscreenElement) return;
+			var v = videoAt(e.clientX, e.clientY);
+			if (!v || !fullScreen(v)) return;
+			swallowUntil = now + 700;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (lastPause && lastPause.v === v && now - lastPause.t < 900 && v.paused) {
+				var p = v.play();
+				if (p && p.catch) p.catch(function () {});
+			}
+		};
+		var swallow = function (e) {
+			if (Date.now() < swallowUntil) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+			}
+		};
+		document.addEventListener('pointerup', onUp, true);
+		document.addEventListener('touchend', swallow, true);
+		document.addEventListener('click', swallow, true);
+		document.addEventListener('mouseup', swallow, true);
 	}
 })();

@@ -40,6 +40,7 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebStorage
+import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -286,13 +287,48 @@ class MainActivity : ComponentActivity() {
 	/** Loltab Home over the page when the tab is on Home. */
 	private fun showHomeIfNeeded() {
 		val h = homeView ?: return
-		val on = current?.onHome == true
+		val t = current
+		val on = t?.onHome == true
+		val w = t?.webViewOrNull
 		if (on) {
+			// The page under Home must not take the selection (the arrows went to it, out of sight - 17 Dec),
+			// and the pointer has nothing to point at here.
+			w?.let { pageSelectable(it, false) }
 			if (h.visibility != View.VISIBLE) {
 				h.refresh()
 				h.visibility = View.VISIBLE
+				cursor.hideNow()
+				val f = currentFocus
+				if (f == null || !isInside(f, topBar)) h.post { if (current?.onHome == true) h.focusFirst() }
 			}
-		} else h.visibility = View.GONE
+		} else {
+			w?.let { pageSelectable(it, true) }
+			if (h.visibility == View.VISIBLE) {
+				val homeHadFocus = h.findFocus() != null
+				h.visibility = View.GONE
+				// a tile opened a site: the selection goes into the page, not off somewhere
+				if (homeHadFocus && w != null && !address.hasFocus()) main.post { if (current?.onHome == false) focusContent() }
+			}
+		}
+	}
+
+	private fun pageSelectable(w: WebView, on: Boolean) {
+		if (w.isFocusable == on) return
+		if (!on && w.hasFocus()) w.clearFocus()
+		w.isFocusable = on
+		w.isFocusableInTouchMode = on
+		w.descendantFocusability = if (on) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+	}
+
+	/** The L button: your bookmarks and the sites you visited lately, with the selection on the first tile. */
+	private fun openBookmarksAndRecent() {
+		closePanels()
+		val t = current ?: newTab(null, foreground = true)
+		if (!t.onHome) t.showHome() else refreshChrome()
+		cursor.hideNow()
+		hideSuggestions()
+		address.clearFocus()
+		homeView?.let { h -> h.post { h.scrollTo(0, 0); h.focusFirst() } }
 	}
 
 	/** The selection into the page: Home's first bookmark, or the web page. */
@@ -338,7 +374,7 @@ class MainActivity : ComponentActivity() {
 		logo.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3))
 		logo.isFocusable = true
 		logo.isClickable = true
-		logo.setOnClickListener { go(homeUrl()) }
+		logo.setOnClickListener { openBookmarksAndRecent() }
 		bar.addView(logo, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)))
 
 		backBtn = ui.iconButton(R.drawable.ic_back, getString(R.string.back)) { goBack() }
@@ -788,6 +824,7 @@ class MainActivity : ComponentActivity() {
 			(w.parent as? ViewGroup)?.removeView(w)
 			content.addView(w, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 		}
+		pageSelectable(w, !t.onHome)
 		if (!t.onHome) w.onResume()
 	}
 
@@ -1243,12 +1280,56 @@ class MainActivity : ComponentActivity() {
 		}
 	}
 
+	/** Play/pause or a jump of [action] seconds on the page's video (also a player in a frame: the page script
+	 *  passes it on); in full screen a bubble shows what happened and the time. */
 	private fun mediaJs(action: String) {
-		current?.webViewOrNull?.evaluateJavascript(
-			"(function(a){var v=document.querySelector('video');if(!v)return;" +
-				"if(a==='toggle'){v.paused?v.play():v.pause();}else{v.currentTime=Math.max(0,v.currentTime+Number(a));}})('$action')",
-			null,
-		)
+		val w = current?.webViewOrNull ?: return
+		w.evaluateJavascript(
+			"(function(a){if(window.__loltabMedia)return window.__loltabMedia(a);var v=document.querySelector('video');if(!v)return '';" +
+				"if(a==='toggle'){v.paused?v.play():v.pause();}else{v.currentTime=Math.max(0,v.currentTime+Number(a));}" +
+				"return (v.paused?'p':'r')+'|'+Math.floor(v.currentTime)+'|'+Math.floor(isFinite(v.duration)?v.duration:0);})('$action')",
+		) { r -> if (customView != null) showSeekBubble(action, r?.trim('"').orEmpty()) }
+	}
+
+	private var seekBubble: TextView? = null
+	private val hideSeekBubble = Runnable { seekBubble?.animate()?.alpha(0f)?.setDuration(300)?.start() }
+
+	private fun clock(sec: Long): String {
+		val h = sec / 3600
+		val m = (sec % 3600) / 60
+		val s = sec % 60
+		return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%d:%02d", m, s)
+	}
+
+	/** "⏩ +10 s · 12:34 / 45:00" over full-screen video for a moment. [state]: "p|cur|dur", "r|cur|dur" or empty. */
+	private fun showSeekBubble(action: String, state: String) {
+		val holder = fullscreenHolder ?: return
+		val b = seekBubble?.takeIf { it.parent === holder } ?: ui.text("", 18f, Color.WHITE, ui.sansBold).also { t ->
+			t.background = ui.rounded(0xCC000000.toInt(), 24f)
+			t.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(10))
+			t.elevation = ui.dp(8).toFloat()
+			val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+			lp.topMargin = ui.dp(28)
+			holder.addView(t, lp)
+			seekBubble = t
+		}
+		val parts = state.split('|')
+		val paused = parts.firstOrNull() == "p"
+		val what = when (action) {
+			"toggle" -> if (parts.size >= 3) (if (paused) "\u23F8 Paused" else "\u25B6 Playing") else "\u23EF"
+			else -> if (action.startsWith("-")) "\u23EA ${action.removePrefix("-")} s" else "\u23E9 $action s"
+		}
+		val time = if (parts.size >= 3) {
+			val cur = parts[1].toLongOrNull() ?: 0L
+			val dur = parts[2].toLongOrNull() ?: 0L
+			if (dur > 0) "  \u00B7  ${clock(cur)} / ${clock(dur)}" else "  \u00B7  ${clock(cur)}"
+		} else ""
+		b.text = what + time
+		b.removeCallbacks(hideSeekBubble)
+		b.animate().cancel()
+		b.alpha = 1f
+		b.bringToFront()
+		b.postDelayed(hideSeekBubble, if (paused) 4000L else 1800L)
 	}
 
 	override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1281,11 +1362,11 @@ class MainActivity : ComponentActivity() {
 				return true
 			}
 			KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-				if (down) mediaJs("10")
+				if (down && event.repeatCount % 3 == 0) mediaJs("10")
 				return true
 			}
 			KeyEvent.KEYCODE_MEDIA_REWIND -> {
-				if (down) mediaJs("-10")
+				if (down && event.repeatCount % 3 == 0) mediaJs("-10")
 				return true
 			}
 		}
@@ -1297,11 +1378,11 @@ class MainActivity : ComponentActivity() {
 					return true
 				}
 				KeyEvent.KEYCODE_DPAD_LEFT -> {
-					if (down) mediaJs("-10")
+					if (down && event.repeatCount % 3 == 0) mediaJs("-10")      // holding: about 10 s every 0.15 s
 					return true
 				}
 				KeyEvent.KEYCODE_DPAD_RIGHT -> {
-					if (down) mediaJs("10")
+					if (down && event.repeatCount % 3 == 0) mediaJs("10")
 					return true
 				}
 			}
@@ -1375,6 +1456,7 @@ class MainActivity : ComponentActivity() {
 		val holder = fullscreenHolder ?: return
 		root.removeView(holder)
 		holder.removeAllViews()
+		seekBubble = null
 		fullscreenHolder = null
 		customView = null
 		customCallback = null
@@ -1489,18 +1571,29 @@ class MainActivity : ComponentActivity() {
 
 	/** intent:, market:, mailto:… links: the app that handles them, or the page's fallback. */
 	fun openExternal(url: String, tab: Tab) {
-		if (Tab.openExternalIntent(this, url)) return
 		if (url.startsWith("intent:")) {
-			val fallback = try {
-				Intent.parseUri(url, Intent.URI_INTENT_SCHEME).getStringExtra("browser_fallback_url")
+			// "Open in the app" links: the site's own web page when it gives one (you stay in Loltab); else the app
+			// if it is on this device - never a trip to the Play Store to install it.
+			val intent = try {
+				Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
 			} catch (e: Exception) {
 				null
 			}
+			val fallback = intent?.getStringExtra("browser_fallback_url")
 			if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
 				tab.load(fallback)
 				return
 			}
+			val data = intent?.dataString
+			if (intent?.`package` == null && data != null && (data.startsWith("https://") || data.startsWith("http://"))) {
+				tab.load(data)
+				return
+			}
+			if (Tab.openExternalIntent(this, url)) return
+			toast("That link only opens in an app \u2013 you stay on the site")
+			return
 		}
+		if (Tab.openExternalIntent(this, url)) return
 		toast(getString(R.string.no_app_for_link))
 	}
 
@@ -1768,6 +1861,36 @@ class MainActivity : ComponentActivity() {
 			"Remove" to {
 				Store.removeFavorite(url)
 				toast("Bookmark removed")
+				after()
+			},
+		))
+	}
+
+	/** Hold OK on a recently visited site (Home): open it, bookmark it or take it off the list. */
+	fun recentMenu(name: String, title: String, url: String) {
+		fun after() {
+			homeView?.refresh()
+			main.post { focusContent() }
+		}
+		choices(title.ifBlank { name }, listOf(
+			"Open" to { go(url) },
+			"Open in a new tab" to {
+				newTab(url, foreground = true)
+				Unit
+			},
+			"Add to bookmarks" to {
+				val label = name.substringBefore('.').replaceFirstChar { it.uppercase() }
+				Store.addFavorite(label, url)
+				toast("Bookmarked: $label")
+				after()
+			},
+			"Take it off the list" to {
+				val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.").orEmpty()
+				val all = Store.historyJson(null, 5000)
+				for (i in 0 until all.length()) {
+					val u = all.optJSONObject(i)?.optString("url") ?: continue
+					if (Uri.parse(u).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") == host) Store.removeHistory(u)
+				}
 				after()
 			},
 		))

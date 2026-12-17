@@ -25,6 +25,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
@@ -241,6 +242,25 @@ class Tab(
 		val desk = desktop ?: activity.desktopByDefault()
 		val ua = if (desk) UserAgents.desktop(activity) else UserAgents.mobile(activity)
 		if (s.userAgentString != ua) s.userAgentString = ua
+		// The user agent alone isn't enough: sites also read the "client hints" (navigator.userAgentData,
+		// Sec-CH-UA-Mobile/-Platform), which still said "Android phone" - so they sent the mobile site and the
+		// "get the app" prompts. Desktop sites: the hints say a Linux desktop too.
+		if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+			try {
+				val base = defaultUaMetadata ?: WebSettingsCompat.getUserAgentMetadata(s).also { defaultUaMetadata = it }
+				val want = if (!desk) base else UserAgentMetadata.Builder(base)
+					.setMobile(false)
+					.setPlatform("Linux")
+					.setPlatformVersion("")
+					.setArchitecture("x86")
+					.setModel("")
+					.setBitness(64)
+					.build()
+				if (WebSettingsCompat.getUserAgentMetadata(s) != want) WebSettingsCompat.setUserAgentMetadata(s, want)
+			} catch (e: Exception) {
+				// the user agent string above still applies
+			}
+		}
 		CookieManager.getInstance().setAcceptThirdPartyCookies(wv, p.bool(Prefs.KEY_THIRD_PARTY_COOKIES))
 	}
 
@@ -411,6 +431,8 @@ class Tab(
 					if (!request.isForMainFrame) return false
 					val host = uri.host ?: return false
 					if (isAssetHost(host)) return false
+					// A page jumping to an app store by itself ("get the app"): stay on the site. A link you tap still opens.
+					if (!request.hasGesture() && isAppStore(host, uri.path.orEmpty())) return true
 					val v = Blocker.decide(uri.toString(), host, host, FilterEngine.T_DOCUMENT, wait = false)
 					if (v.block && !allowOnce.contains(host)) {
 						showBlocked(uri.toString(), v.rule)
@@ -626,6 +648,16 @@ class Tab(
 	}
 
 	companion object {
+		/** The WebView's own client hints, from before Loltab changed any (the phone/mobile ones). */
+		@Volatile
+		private var defaultUaMetadata: UserAgentMetadata? = null
+
+		fun isAppStore(host: String, path: String): Boolean {
+			val h = host.lowercase()
+			return (h == "play.google.com" && path.startsWith("/store/apps")) || h == "apps.apple.com" || h == "itunes.apple.com" ||
+				h == "appgallery.huawei.com" || h == "www.amazon.com" && path.startsWith("/gp/mas/")
+		}
+
 		const val INCOGNITO_PROFILE = "loltab-incognito"
 
 		fun openExternalIntent(activity: MainActivity, url: String): Boolean {

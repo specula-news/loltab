@@ -119,6 +119,14 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		postDelayed(hide, 6000)
 	}
 
+	/** Away at once (Loltab's own screens have nothing to point at). */
+	fun hideNow() {
+		removeCallbacks(hide)
+		animate().cancel()
+		alpha = 0f
+		target = null
+	}
+
 	/** The toolbar button (or other clickable thing) under the pointer, deepest first. */
 	private fun pick(v: View, x: Float, y: Float): View? {
 		if (v.visibility != VISIBLE || v.width == 0) return null
