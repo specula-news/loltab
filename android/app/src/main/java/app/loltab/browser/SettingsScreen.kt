@@ -488,6 +488,38 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		loaded.value.setTextColor(p.text2)
 		row("What is synced", LiSync.whatIsSynced())
 		note("Never synced: cookies, history, open tabs, passwords, the update server. Every Li’Server user has their own copy.")
+		header("Share with others on Li’Server")
+		if (LiSync.trying) {
+			action("Trying ${LiSync.tryingName}’s settings", "Your own are kept on this TV. Syncing is paused until you choose.", "Go back to my own") {
+				activity.background({ LiSync.goBack() }, { e -> activity.toast(e.message ?: "Couldn’t go back") }) { }
+			}
+			action("Keep them", "They become your own settings (saved to the cloud when Sync automatically is on)", "Keep") {
+				LiSync.keepTried()
+				activity.toast("They are your own settings now")
+				refresh()
+			}
+		}
+		val shareRow = action("Share my settings", shareDetail(), if (LiSync.sharing) "On" else "Off") { v -> toggleShare(v) }
+		action("Try someone’s settings", "The look and settings others here share; your own are kept to go back to", "Choose") { v ->
+			if (!LiSync.signedIn) {
+				signIn { refresh() }
+				return@action
+			}
+			v.value.text = "Looking…"
+			activity.background({ LiSync.sharedCopies() }, { e ->
+				v.value.text = "Choose"
+				activity.toast(e.message ?: "Li’Server couldn’t be reached")
+			}) { copies ->
+				v.value.text = "Choose"
+				if (copies.isEmpty()) {
+					activity.toast("Nobody else shares their Loltab settings yet")
+					return@background
+				}
+				activity.choices("Try someone’s settings", copies.map { c ->
+					"${c.name} · ${LiSync.formatTime(c.saved * 1000)}" to { confirmTry(c) }
+				} + ("Cancel" to { }))
+			}
+		}
 		header("Cloud actions")
 		action("Save to cloud now", "This TV’s settings and bookmarks replace the copy on Li’Server", "Save") { v ->
 			if (!LiSync.signedIn) {
@@ -531,12 +563,75 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			}, { e -> if (newest.value.isAttachedToWindow) newest.value.text = e.message?.take(40) ?: "Couldn’t look" }) { r ->
 				if (newest.value.isAttachedToWindow) newest.value.text = copyText(r)
 			}
+			activity.background({ LiSync.shareState() }, { e ->
+				if (shareRow.row.isAttachedToWindow) {
+					shareRow.detail.text = e.message ?: "Couldn’t ask Li’Server"
+					shareRow.detail.visibility = View.VISIBLE
+				}
+			}) { st ->
+				if (shareRow.row.isAttachedToWindow) {
+					shareRow.value.text = if (st.shared) "On" else "Off"
+					shareRow.detail.text = shareDetail()
+					shareRow.detail.visibility = View.VISIBLE
+				}
+			}
 		}
 		if (host == null && LiSync.address.isEmpty()) {
 			activity.background({
 				LiSync.refreshServer()
 				LiSync.base()
 			}, { }) { b -> if (b != null) addr.value.text = b.removePrefix("https://") }
+		}
+	}
+
+	private fun shareDetail(): String =
+		(if (LiSync.sharing && LiSync.sharedSince > 0) "Shared since ${LiSync.formatTime(LiSync.sharedSince)}"
+		else "Everyone with an account on your Li’Server can try your look and settings") +
+			" · never your sign-ins, cookies, bookmarks, history or home page"
+
+	private fun toggleShare(v: RowViews) {
+		if (!LiSync.signedIn) {
+			signIn { refresh() }
+			return
+		}
+		if (LiSync.trying) {
+			activity.toast("Go back to your own settings or keep these first")
+			return
+		}
+		if (LiSync.sharing) {
+			v.value.text = "…"
+			activity.background({ LiSync.unshare() }, { e ->
+				v.value.text = "On"
+				activity.toast(e.message ?: "Li’Server couldn’t be reached")
+			}) {
+				activity.toast("Your settings are no longer shared")
+				refresh()
+			}
+			return
+		}
+		activity.confirm(
+			"Share your Loltab settings?",
+			"Everyone with an account on your Li’Server can see and try your look and settings: theme, sizes, ad blocking, YouTube choices and page sizes per site. Never shared: sign-ins, passwords, cookies, bookmarks, history, your home page, the Li’Server address.",
+			"Share",
+		) {
+			v.value.text = "…"
+			activity.background({ LiSync.share() }, { e ->
+				v.value.text = "Off"
+				activity.toast(e.message ?: "Li’Server couldn’t be reached")
+			}) {
+				activity.toast("Your settings are shared")
+				refresh()
+			}
+		}
+	}
+
+	private fun confirmTry(c: LiSync.SharedCopy) {
+		activity.confirm(
+			"Try ${c.name}’s settings?",
+			"Their look and settings replace yours on this TV for now; your own are kept (Settings › Cloud › Go back to my own). Your sign-ins, bookmarks, history and home page stay as they are, and syncing pauses while you try.",
+			"Try",
+		) {
+			activity.background({ LiSync.trySettings(c) }, { e -> activity.toast(e.message ?: "Couldn’t load them") }) { }
 		}
 	}
 

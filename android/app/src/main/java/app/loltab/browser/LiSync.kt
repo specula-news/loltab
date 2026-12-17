@@ -24,6 +24,8 @@ import java.util.concurrent.Executors
  * Android's backups) only to sign in again when the session ends; it is sent to nothing but your Li'Server.
  *
  * Li'Server: POST /api/auth/login (cookie li_session + csrf), GET / PUT /api/appsettings/loltab.
+ * Sharing (Li'Server 1.3.6): GET / PUT / DELETE /api/appsettings/loltab/share (your shared copy: look and settings only),
+ * GET /api/appsettings/loltab/shared (everyone's) and /shared/<id> (one, to try; your own are kept to go back to).
  * Calls that reach the network block: call them off the main thread.
  */
 object LiSync {
@@ -34,6 +36,11 @@ object LiSync {
 
 	/** Settings that stay on each TV: when it last looked for updates, its update server, its open tabs. */
 	val LOCAL_ONLY = setOf(Prefs.KEY_LAST_UPDATE_CHECK, Prefs.KEY_UPDATE_SERVER, Prefs.KEY_SESSION, Prefs.KEY_LISTS_UPDATED)
+
+	/** Settings that are yours alone: never in a shared copy, never taken from someone else's. */
+	val PERSONAL = setOf(Prefs.KEY_HOME_PAGE, Prefs.KEY_ALLOW)
+
+	private const val NEEDS_UPDATE = "Li’Server needs updating (1.3.6 or newer) to share settings"
 
 	private lateinit var appContext: Context
 	private lateinit var sp: SharedPreferences
@@ -50,8 +57,8 @@ object LiSync {
 	/** What Li'Server last said it has (fetched when Settings opens), or null. */
 	@Volatile var lastRemote: Remote? = null
 
-	/** On the main thread after settings came from Li'Server. */
-	var onApplied: (() -> Unit)? = null
+	/** On the main thread after settings came from Li'Server (or from someone's shared copy), with what to say. */
+	var onApplied: ((String) -> Unit)? = null
 
 	/** Something to tell you (on the main thread), e.g. that Li'Server wants you to sign in again. */
 	var onMessage: ((String) -> Unit)? = null
@@ -70,7 +77,8 @@ object LiSync {
 	private fun changed() {
 		if (applying || !::sp.isInitialized) return
 		sp.edit().putLong("localChanged", System.currentTimeMillis()).apply()
-		if (onServer) scheduleUpload()
+		// while trying someone's settings nothing is saved to the cloud (they would become yours there)
+		if (onServer && !trying) scheduleUpload()
 	}
 
 	// ── State ────────────────────────────────────────────────────────────────────
@@ -152,7 +160,7 @@ object LiSync {
 	private fun forget() {
 		sp.edit().remove("cookie").remove("csrf").remove("user").remove("pass")
 			.putString("where", "local").remove("syncedAt").remove("serverSaved").remove("syncedWhat")
-			.remove("savedAt").remove("loadedAt").apply()
+			.remove("savedAt").remove("loadedAt").remove("sharing").remove("sharedAt").remove("sharedSince").apply()
 		lastRemote = null
 		main.removeCallbacks(uploadJob)
 	}
@@ -193,6 +201,7 @@ object LiSync {
 	 */
 	fun smartSync(): String {
 		if (!signedIn) return "Sign in first"
+		if (trying) return tryingFirst()
 		refreshServer()
 		val remote = fetch()
 		lastRemote = remote
@@ -212,7 +221,7 @@ object LiSync {
 
 	/** Asked by another of your apps ("Sync all my apps now"): one smart sync, at most every 30 s. Off the main thread. */
 	fun syncAsked() {
-		if (!::sp.isInitialized || !signedIn) return
+		if (!::sp.isInitialized || !signedIn || trying) return
 		if (System.currentTimeMillis() - lastSmartSync < 30_000) return
 		try {
 			smartSync()
@@ -258,6 +267,7 @@ object LiSync {
 
 	/** Saves this TV's settings and bookmarks on Li'Server now. */
 	fun upload() {
+		if (trying) throw IOException(tryingFirst())
 		val body = JSONObject().put("settings", export()).put("device", deviceName())
 		if (body.toString().toByteArray(Charsets.UTF_8).size > MAX_BYTES) throw IOException("The settings are too big for Li'Server")
 		val started = System.currentTimeMillis()
@@ -270,10 +280,19 @@ object LiSync {
 		sp.edit().putLong("serverSaved", saved).putLong("syncedAt", started).putLong("savedAt", started)
 			.putString("syncedWhat", "Saved on Li'Server").apply()
 		lastRemote = Remote(JSONObject(), if (saved > 0) saved else started / 1000, deviceName())
+		// what you share follows what you save
+		if (sharing) {
+			try {
+				share()
+			} catch (e: Exception) {
+				Reports.log("shared settings refresh: ${e.message}")
+			}
+		}
 	}
 
 	/** Puts the settings and bookmarks from Li'Server on this TV. */
 	fun apply(remote: Remote) {
+		if (trying) throw IOException(tryingFirst())
 		val s = remote.settings ?: throw IOException("Li'Server has no settings saved for ${user.ifEmpty { "you" }}")
 		val prefs = s.optJSONObject("prefs") ?: throw IOException("The settings on Li'Server can't be read")
 		val marks = s.optJSONArray("bookmarks")
@@ -296,7 +315,7 @@ object LiSync {
 		val now = System.currentTimeMillis()
 		sp.edit().putLong("serverSaved", remote.saved).putLong("syncedAt", now).putLong("loadedAt", now)
 			.putString("syncedWhat", "Loaded from Li'Server").apply()
-		main.post { onApplied?.invoke() }
+		main.post { onApplied?.invoke("Your settings were loaded from Li’Server") }
 	}
 
 	/**
@@ -306,7 +325,7 @@ object LiSync {
 	fun startupSync() {
 		if (startupDone) return
 		startupDone = true
-		if (!onServer) return
+		if (!onServer || trying) return
 		try {
 			refreshServer()
 			val remote = fetch()
@@ -346,6 +365,151 @@ object LiSync {
 		main.post { onMessage?.invoke(text) }
 	}
 
+	// ── Sharing: your look and settings for everyone on your Li'Server, and trying theirs ──────
+	class ShareState(val shared: Boolean, val saved: Long, val name: String, val keys: Int)
+
+	class SharedCopy(val id: String, val name: String, val saved: Long, val keys: Int)
+
+	/** You share your look and settings (as far as this TV knows; [shareState] asks Li'Server). */
+	val sharing: Boolean get() = ::sp.isInitialized && sp.getBoolean("sharing", false)
+
+	/** When your shared copy was last sent (ms), 0 = never. */
+	val sharedAt: Long get() = sp.getLong("sharedAt", 0)
+
+	/** Since when you share (ms), 0 = not shared. */
+	val sharedSince: Long get() = sp.getLong("sharedSince", 0)
+
+	/** Trying someone's shared settings (your own are kept on this TV to go back to). */
+	val trying: Boolean get() = ::sp.isInitialized && sp.getString("tryBackup", null) != null
+
+	/** Whose settings you are trying. */
+	val tryingName: String get() = sp.getString("tryName", null).orEmpty().ifBlank { "someone" }
+
+	private fun tryingFirst() = "You’re trying $tryingName’s settings: go back to your own or keep them first (Settings › Cloud)"
+
+	/** Whether Li'Server has a shared copy of yours (and keeps this TV's note of it in step). */
+	fun shareState(): ShareState {
+		val a = authed("GET", "/api/appsettings/$APP/share", null, NEEDS_UPDATE)
+		val json = try {
+			JSONObject(a.body)
+		} catch (e: Exception) {
+			throw IOException("Li'Server answered something unexpected")
+		}
+		val st = ShareState(json.optBoolean("shared"), json.optLong("saved", 0), json.optString("name"), json.optInt("keys"))
+		val e = sp.edit().putBoolean("sharing", st.shared).putLong("sharedAt", if (st.shared) st.saved * 1000 else 0)
+		if (!st.shared) e.remove("sharedSince") else if (sharedSince <= 0) e.putLong("sharedSince", st.saved * 1000)
+		e.apply()
+		return st
+	}
+
+	/** Shares (or refreshes) your look and settings: never sign-ins, cookies, bookmarks, history or your home page. */
+	fun share(): Long {
+		if (trying) throw IOException(tryingFirst())
+		val body = JSONObject().put("settings", shareExport())
+		if (body.toString().toByteArray(Charsets.UTF_8).size > MAX_BYTES) throw IOException("The settings are too big for Li'Server")
+		val a = authed("PUT", "/api/appsettings/$APP/share", body, NEEDS_UPDATE)
+		val saved = try {
+			JSONObject(a.body).optLong("saved", 0)
+		} catch (e: Exception) {
+			0L
+		}
+		val at = if (saved > 0) saved * 1000 else System.currentTimeMillis()
+		val e = sp.edit().putBoolean("sharing", true).putLong("sharedAt", at)
+		if (sharedSince <= 0) e.putLong("sharedSince", at)
+		e.apply()
+		return at
+	}
+
+	/** Stops sharing: the copy on Li'Server is removed. */
+	fun unshare() {
+		authed("DELETE", "/api/appsettings/$APP/share", null, NEEDS_UPDATE)
+		sp.edit().putBoolean("sharing", false).putLong("sharedAt", 0).remove("sharedSince").apply()
+	}
+
+	/** Everyone else's shared copies, newest first (yours left out). */
+	fun sharedCopies(): List<SharedCopy> {
+		val a = authed("GET", "/api/appsettings/$APP/shared", null, NEEDS_UPDATE)
+		val list = try {
+			JSONObject(a.body).optJSONArray("copies") ?: JSONArray()
+		} catch (e: Exception) {
+			throw IOException("Li'Server answered something unexpected")
+		}
+		val out = ArrayList<SharedCopy>()
+		for (i in 0 until list.length()) {
+			val c = list.optJSONObject(i) ?: continue
+			if (c.optBoolean("mine")) continue
+			val id = c.optString("id")
+			if (id.isBlank()) continue
+			out.add(SharedCopy(id, c.optString("name").ifBlank { "Someone" }, c.optLong("saved", 0), c.optInt("keys")))
+		}
+		return out.sortedByDescending { it.saved }
+	}
+
+	/**
+	 * Puts someone's shared look and settings on this TV. Your own are kept first (once: trying a second copy keeps the
+	 * same), and syncing pauses until you go back or keep them. Sign-ins, bookmarks, history and your home page stay.
+	 */
+	fun trySettings(copy: SharedCopy): String {
+		val a = authed("GET", "/api/appsettings/$APP/shared/" + java.net.URLEncoder.encode(copy.id, "UTF-8"), null, NEEDS_UPDATE)
+		val json = try {
+			JSONObject(a.body)
+		} catch (e: Exception) {
+			throw IOException("Li'Server answered something unexpected")
+		}
+		val prefs = json.optJSONObject("settings")?.optJSONObject("prefs") ?: throw IOException("That copy can't be read")
+		val name = json.optString("name").ifBlank { copy.name }
+		main.removeCallbacks(uploadJob)
+		if (!trying) {
+			if (!sp.edit().putString("tryBackup", export().toString()).commit()) throw IOException("Your own settings couldn't be kept: nothing changed")
+		}
+		sp.edit().putString("tryName", name).putString("tryId", copy.id).apply()
+		applying = true
+		try {
+			LoltabApp.prefs.applyFrom(prefs, LOCAL_ONLY + PERSONAL)
+		} finally {
+			applying = false
+		}
+		main.post { onApplied?.invoke("Trying $name’s settings · Settings › Cloud to go back") }
+		return name
+	}
+
+	/** Back to your own settings as they were before trying (nothing is fetched; works offline). */
+	fun goBack() {
+		val backup = sp.getString("tryBackup", null) ?: return
+		val prefs = try {
+			JSONObject(backup).optJSONObject("prefs")
+		} catch (e: Exception) {
+			null
+		}
+		applying = true
+		try {
+			if (prefs != null) LoltabApp.prefs.applyFrom(prefs, LOCAL_ONLY + PERSONAL)
+		} finally {
+			applying = false
+		}
+		sp.edit().remove("tryBackup").remove("tryName").remove("tryId").apply()
+		main.post { onApplied?.invoke("Back to your own settings") }
+	}
+
+	/** The settings you are trying become your own (saved to the cloud when Sync automatically is on). */
+	fun keepTried() {
+		if (!trying) return
+		sp.edit().remove("tryBackup").remove("tryName").remove("tryId").apply()
+		changed()
+	}
+
+	/** Your look and settings for others: no bookmarks, nothing personal. */
+	private fun shareExport(): JSONObject {
+		val all = LoltabApp.prefs.toJson()
+		val prefs = JSONObject()
+		val keys = all.keys()
+		while (keys.hasNext()) {
+			val k = keys.next()
+			if (k !in LOCAL_ONLY && k !in PERSONAL) prefs.put(k, all.opt(k))
+		}
+		return JSONObject().put("v", 1).put("app", APP).put("prefs", prefs)
+	}
+
 	// ── The settings as JSON ─────────────────────────────────────────────────────
 	private fun export(): JSONObject {
 		val all = LoltabApp.prefs.toJson()
@@ -368,7 +532,7 @@ object LiSync {
 	private class Answer(val code: Int, val body: String, val cookie: String?)
 
 	/** A call with your session; signs in again once (with the kept password) when the session has ended. */
-	private fun authed(method: String, path: String, body: JSONObject?): Answer {
+	private fun authed(method: String, path: String, body: JSONObject?, notFound: String? = null): Answer {
 		if (!signedIn) throw NeedSignIn("Sign in to Li'Server first (Settings › Cloud (Li'Server))")
 		var a = request(method, path, body)
 		if (a.code == 401 || (a.code == 403 && a.body.contains("CSRF"))) {
@@ -386,6 +550,8 @@ object LiSync {
 			a = request(method, path, body)
 		}
 		when {
+			(a.code == 404 || a.code == 405) && notFound != null ->
+				throw IOException(if (a.body.contains("Not shared")) "That person doesn’t share their settings any more" else notFound)
 			a.code == 404 || a.code == 405 -> throw IOException("This Li'Server can't keep settings yet: Li'Server needs its update")
 			a.code == 403 && a.body.contains("PasswordChange") -> throw IOException("Li'Server wants a new password for $user: change it on Li'Server's website first")
 			a.code !in 200..299 -> throw IOException(errorText(a, "Li'Server answered HTTP ${a.code}"))

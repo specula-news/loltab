@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
 			Reports.crash(crash)
 		}
 		// Settings kept on Li'Server: the newer copy (from another TV) at start; a hello to Li'Server a little later.
-		LiSync.onApplied = { if (!isFinishing && !isDestroyed) onSettingsLoaded() }
+		LiSync.onApplied = { message -> if (!isFinishing && !isDestroyed) onSettingsLoaded(message) }
 		LiSync.onMessage = { if (!isFinishing && !isDestroyed) toast(it) }
 		Thread { LiSync.startupSync() }.start()
 		main.postDelayed({ Reports.hello() }, 10_000)
@@ -1682,12 +1682,12 @@ class MainActivity : ComponentActivity() {
 	}
 
 	/** Settings and bookmarks came from Li'Server: Home and an open Settings screen show them. */
-	private fun onSettingsLoaded() {
+	private fun onSettingsLoaded(message: String) {
 		homeView?.refresh()
 		if (screen is SettingsScreen) openSettings("liserver")
 		refreshChrome()
 		// not over another app when a sync asked by Lolflix or LolTube loaded them in the background
-		if (hasWindowFocus()) toast("Your settings were loaded from Li’Server")
+		if (hasWindowFocus()) toast(message)
 	}
 
 	fun openSettings(section: String?) {
