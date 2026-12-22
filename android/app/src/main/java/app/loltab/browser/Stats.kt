@@ -3,6 +3,7 @@ package app.loltab.browser
 import android.content.Context
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -15,7 +16,14 @@ object Stats {
 	private val ytAds = AtomicLong()
 	private val sponsors = AtomicLong()
 	private val savedSeconds = AtomicLong()
+	@Volatile
 	private var day = ""
+
+	/** While it is still [day]: from and until when (ms). */
+	@Volatile
+	private var dayFrom = 0L
+	@Volatile
+	private var dayUntil = 0L
 	private var context: Context? = null
 	@Volatile
 	private var dirty = false
@@ -34,11 +42,25 @@ object Stats {
 
 	private fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(Date())
 
+	/** A new day starts the day's counter again. Runs for every blocked request, so the date is only looked at once a day. */
 	private fun rollDay() {
-		val t = today()
-		if (t != day) {
-			day = t
-			blockedToday.set(0)
+		val now = System.currentTimeMillis()
+		if (now in dayFrom until dayUntil) return
+		synchronized(this) {
+			val c = Calendar.getInstance()
+			c.set(Calendar.HOUR_OF_DAY, 0)
+			c.set(Calendar.MINUTE, 0)
+			c.set(Calendar.SECOND, 0)
+			c.set(Calendar.MILLISECOND, 0)
+			val from = c.timeInMillis
+			c.add(Calendar.DAY_OF_YEAR, 1)
+			val t = today()
+			if (t != day) {
+				day = t
+				blockedToday.set(0)
+			}
+			dayFrom = from
+			dayUntil = c.timeInMillis
 		}
 	}
 

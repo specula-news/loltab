@@ -267,7 +267,11 @@
 			style.setAttribute('data-loltab', 'youtube');
 		}
 		style.textContent = text;
-		if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
+		attachCss();
+	}
+	function attachCss() {
+		var root = document.head || document.documentElement; // null when this runs before the page has any element
+		if (root && !style.isConnected) root.appendChild(style);
 	}
 
 	var adState = { on: false, muted: false, rate: 1 };
@@ -279,7 +283,7 @@
 		return !!(p && p.classList && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting')));
 	}
 	function adWatch() {
-		if (style && !style.isConnected) (document.head || document.documentElement).appendChild(style);
+		if (style) attachCss();
 		if (!cfg.ytAds) return;
 		var p = player();
 		var v = p && p.querySelector('video');
@@ -368,7 +372,13 @@
 	}
 
 	function detach() {
-		if (cur && cur.video) cur.video.removeEventListener('timeupdate', onTime);
+		if (cur && cur.video) {
+			cur.video.removeEventListener('timeupdate', onTime);
+			// Left in the middle of a muted part: the next video has its sound.
+			if (cur.muted !== null) cur.video.muted = cur.muted;
+		}
+		var marks = document.querySelector('.loltab-sb-markers');
+		if (marks) marks.remove();
 		hidePill();
 		cur = null;
 	}
@@ -384,7 +394,8 @@
 
 	function onTime() {
 		var c = cur;
-		if (!c || !c.video || isAdShowing()) return;
+		// (YouTube already moved on to another video: these parts are not of that one.)
+		if (!c || !c.video || isAdShowing() || videoId() !== c.videoId) return;
 		var v = c.video;
 		var t = v.currentTime;
 		var inShow = null;

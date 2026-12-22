@@ -2,6 +2,7 @@ package app.loltab.browser
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -87,8 +88,18 @@ object Store {
 		return out
 	}
 
+	/** The newest entries, title and address, for Home (it asks each time it shows; [historyJson] copies every entry). */
+	fun recent(limit: Int): List<Pair<String, String>> = synchronized(history) {
+		history.take(limit).map { it.optString("title") to it.optString("url") }
+	}
+
 	fun removeHistory(url: String) {
-		synchronized(history) { history.removeAll { it.optString("url") == url } }
+		removeHistoryWhere { it == url }
+	}
+
+	/** Takes away every entry whose address [match] says yes to. */
+	fun removeHistoryWhere(match: (String) -> Boolean) {
+		synchronized(history) { history.removeAll { match(it.optString("url")) } }
 		saveHistorySoon()
 	}
 
@@ -139,10 +150,8 @@ object Store {
 	// ── Favorites (Home's tiles) ─────────────────────────────────────────────────────────────
 	fun favoritesJson(): JSONArray = synchronized(this) { JSONArray(favorites.toString()) }
 
-	fun isFavorite(url: String): Boolean {
-		val f = favoritesJson()
-		for (i in 0 until f.length()) if (f.optJSONObject(i)?.optString("url") == url) return true
-		return false
+	fun isFavorite(url: String): Boolean = synchronized(this) {
+		(0 until favorites.length()).any { favorites.optJSONObject(it)?.optString("url") == url }
 	}
 
 	fun addFavorite(title: String, url: String) {
@@ -213,6 +222,26 @@ object Store {
 
 	// ── Site icons ───────────────────────────────────────────────────────────────────────────
 	fun iconFile(host: String): File = File(File(dir, "icons"), safe(host) + ".png")
+
+	private val icons = object : LinkedHashMap<String, Pair<Long, Bitmap>>(64, 0.75f, true) {
+		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Bitmap>>?): Boolean = size > 60
+	}
+
+	/** The saved icon of [host], or null; read from the disk once, not each time Home shows. */
+	fun icon(host: String): Bitmap? {
+		if (host.isEmpty()) return null
+		val f = iconFile(host)
+		val time = f.lastModified()
+		if (time == 0L) return null
+		synchronized(icons) { icons[f.name]?.let { (t, b) -> if (t == time) return b } }
+		val b = try {
+			BitmapFactory.decodeFile(f.path)
+		} catch (e: Exception) {
+			null
+		} ?: return null
+		synchronized(icons) { icons[f.name] = Pair(time, b) }
+		return b
+	}
 
 	fun saveIcon(host: String, icon: Bitmap) {
 		if (host.isEmpty()) return

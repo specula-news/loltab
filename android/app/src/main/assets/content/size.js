@@ -45,14 +45,11 @@
 			if (!head || busy) return;
 			busy = true;
 			try {
-				if (z === 100) {
-					// The page's own size: only its own viewport tag.
-					var mine = document.querySelector('meta[' + MARK + ']');
-					if (mine) mine.parentNode.removeChild(mine);
-					return;
-				}
-				var want = rewrite(pageContent());
 				var own = document.querySelector('meta[' + MARK + ']');
+				// The page's own size: only its own viewport tag. Back to 100 % on an open page: ours stays, with the page's
+				// own width (taking it away changes nothing, Chrome doesn't look at the page's tag again).
+				if (z === 100 && !own) return;
+				var want = rewrite(pageContent());
 				var last = null;
 				var ms = document.querySelectorAll('meta[name="viewport" i]');
 				if (ms.length) last = ms[ms.length - 1];
@@ -68,6 +65,13 @@
 				busy = false;
 			}
 		}
+		// A page at 100 % isn't watched: there is nothing to look after.
+		var watching = false;
+		function watch() {
+			if (watching || z === 100) return;
+			watching = true;
+			mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+		}
 		var mo = new MutationObserver(function (records) {
 			for (var i = 0; i < records.length; i++) {
 				var r = records[i];
@@ -81,7 +85,7 @@
 				}
 			}
 		});
-		mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+		watch();
 		apply();
 		document.addEventListener('DOMContentLoaded', apply);
 		window.__loltabSize = z;
@@ -89,6 +93,7 @@
 		window.__loltabResize = function (to) {
 			z = Math.max(50, Math.min(200, Number(to) || 100));
 			window.__loltabSize = z;
+			watch();
 			apply();
 			return z;
 		};

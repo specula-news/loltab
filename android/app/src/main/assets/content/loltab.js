@@ -103,7 +103,10 @@
 			var list = document.adoptedStyleSheets;
 			if (list.indexOf(s.sheet) < 0) document.adoptedStyleSheets = list.concat([s.sheet]);
 		} else if (s.el && !s.el.isConnected) {
-			(document.head || document.documentElement).appendChild(s.el);
+			var root = document.head || document.documentElement;
+			if (root) root.appendChild(s.el);
+			// Old WebViews can run this before the page has any element.
+			else document.addEventListener('DOMContentLoaded', function () { attach(s); }, { once: true });
 		}
 	}
 	var genericSheet = new Sheet();
@@ -125,14 +128,16 @@
 	if (GENERIC.length) applyGeneric();
 
 	// ── Rules for this site ────────────────────────────────────────────────────────────────
-	post({ type: 'cosmetic', host: host, top: top }, function (m) {
+	// "all": this script was made before the lists were ready, so it needs the rules for every site too.
+	post({ type: 'cosmetic', host: host, top: top, path: (location.pathname + location.search).slice(0, 300), all: !GENERIC.length }, function (m) {
 		if (m.off) {
 			stop();
 			return;
 		}
 		(m.unhide || []).forEach(function (s) { unhide[s] = true; });
 		genericOn = m.generic !== false;
-		if (m.unhide && m.unhide.length || !genericOn) applyGeneric();
+		if (m.all && !GENERIC.length) GENERIC = m.all;
+		if (m.all || m.unhide && m.unhide.length || !genericOn) applyGeneric();
 		var hide = (m.hide || []).filter(function (s) { return !unhide[s]; });
 		if (hide.length) siteSheet.set(rules(hide));
 		if (genericOn) startScanning();
@@ -168,9 +173,17 @@
 	function scan(rootEl) {
 		if (!rootEl || !rootEl.querySelectorAll) return;
 		collect(rootEl);
-		var all = rootEl.querySelectorAll('[id],[class]');
-		var n = Math.min(all.length, 6000);
-		for (var i = 0; i < n; i++) collect(all[i]);
+		if (rootEl.firstElementChild) collectAll(rootEl.querySelectorAll('[id],[class]'), 0);
+	}
+	// A very long page goes in parts, with a pause between them.
+	function collectAll(all, from) {
+		var to = Math.min(all.length, from + 6000);
+		for (var i = from; i < to; i++) collect(all[i]);
+		if (to < all.length) setTimeout(function () {
+			if (stopped) return;
+			collectAll(all, to);
+			if (queue.length) schedule();
+		}, 150);
 	}
 	function flush() {
 		timer = 0;
@@ -230,12 +243,15 @@
 	appSheet.set(rules(appRules));
 
 	var CONTINUE = /^(continue|stay|keep browsing|keep using|use|go to|view)( (in|on|with|to|the))*( mobile)? (browser|website|web site|web|site)\b|^(forts\u00e4tt|stanna|anv\u00e4nd) (i|p\u00e5) (webbl\u00e4saren|webben|webbplatsen|sajten)|^not now$|^inte nu$|^no,? thanks$|^nej tack$|^maybe later$|^kanske senare$/i;
+	// Words that every text above has. Asking for innerText makes the browser lay out the whole page, so only the
+	// buttons and links with one of these get that far (textContent costs nearly nothing).
+	var MAYBE = /browser|web|site|sajt|not\s*now|inte\s*nu|thanks|tack|later|senare/i;
 	var APPISH = /\bapp(en|s|ar)?\b|google play|app store|play butik/i;
 	function sweepAppDialogs() {
 		var els = document.querySelectorAll('button,a,[role="button"]');
 		for (var i = 0; i < els.length && i < 3000; i++) {
 			var el = els[i];
-			if (el.__loltabTried) continue;
+			if (el.__loltabTried || !MAYBE.test(el.textContent)) continue;
 			var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
 			if (!t || t.length > 40 || !CONTINUE.test(t)) continue;
 			var r = el.getBoundingClientRect();

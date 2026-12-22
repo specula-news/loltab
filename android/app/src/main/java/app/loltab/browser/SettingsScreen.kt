@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.text.TextUtils
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -122,6 +123,9 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		}
 		return super.dispatchKeyEvent(event)
 	}
+
+	/** The arrows stay on this screen (they went on to the toolbar behind it). */
+	override fun focusSearch(focused: View?, direction: Int): View? = FocusFinder.getInstance().findNextFocus(this, focused, direction)
 
 	private fun isIn(v: View, parent: View): Boolean {
 		var x: Any? = v
@@ -389,6 +393,10 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			val h = allow.optString(i)
 			action(h, null, "Block ads again") { v ->
 				prefs.setAllowlisted(h, false)
+				// the selection moves to the next site (else the one before, else the sections) before this row goes
+				val at = rows.indexOfChild(v.row)
+				val next: View? = rows.getChildAt(at + 1) ?: rows.getChildAt(at - 1)?.takeIf { it.isFocusable } ?: navRows[current.id]
+				next?.requestFocus()
 				rows.removeView(v.row)
 			}
 		}
@@ -826,6 +834,11 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 	/** Update download progress. */
 	fun onDownload(percent: Int, installing: Boolean) {
 		installButton?.text = if (installing) "Installing…" else "$percent%"
+	}
+
+	/** The download stopped: the button works again. */
+	fun downloadEnded() {
+		installButton?.text = "Install"
 	}
 
 	private data class Sb(val id: String, val name: String, val about: String, val color: String)

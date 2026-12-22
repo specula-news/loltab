@@ -28,13 +28,15 @@ window.__sent = [];
   window.loltabPage = {
     postMessage: function(text){
       var m = JSON.parse(text); window.__sent.push(m);
-      if (m.type === 'cosmetic') reply({id: m.id, off: false, hide: ['.site-ad', '#sponsored-box'], unhide: ['a[href*="doubleclick.net/"]'], generic: true});
+      if (m.type === 'cosmetic') reply({id: m.id, off: false, hide: ['.site-ad', '#sponsored-box'], unhide: ['a[href*="doubleclick.net/"]'], generic: true, all: m.all ? ['div[data-ad]'] : undefined});
       if (m.type === 'generic') reply({id: m.id, selectors: m.keys.filter(function(k){ return k === '.ad-banner' || k === '#ad-160'; })});
       if (m.type === 'ytConfig') reply({id: m.id, ytAds: true, hideShorts: false, sponsorBlock: true, sbToast: true, sbMarkers: true,
         sbCategories: {sponsor:'skip', selfpromo:'skip', interaction:'skip', intro:'skip', outro:'show', preview:'show', music_offtopic:'skip', filler:'off'}});
-      if (m.type === 'sponsor') reply({id: m.id, segments: [
+      if (m.type === 'sponsor' && m.videoId === 'bbbbbbbbbbb') reply({id: m.id, segments: []});
+      else if (m.type === 'sponsor') reply({id: m.id, segments: [
         {category:'intro', actionType:'skip', start: 2, end: 9, uuid:'i1'},
         {category:'sponsor', actionType:'skip', start: 30, end: 75, uuid:'s1'},
+        {category:'sponsor', actionType:'mute', start: 80, end: 100, uuid:'q1'},
         {category:'outro', actionType:'skip', start: 110, end: 120, uuid:'o1'}]});
     },
     addEventListener: function(t, l){ if (t === 'message') listeners.push(l); }
@@ -90,6 +92,69 @@ try {
 		check('page: #@# exception keeps the link', vis.unhidden === true, vis);
 		check('page: normal content stays', vis.keep === true, vis);
 		await ctx.close();
+	}
+
+	// ── loltab.js: a script made before the lists were ready, an old WebView, a long page ──
+	{
+		const plainScript = readFileSync(join(content, 'loltab.js'), 'utf8');
+		const open = async (scripts, body, options) => {
+			const ctx = await browser.newContext(options);
+			const page = await ctx.newPage();
+			const errors = [];
+			page.on('pageerror', (e) => errors.push(e.message));
+			for (const s of [fakeApp, ...scripts]) await page.addInitScript(s);
+			await page.route('https://news.example/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head></head><body>${body}</body></html>` }));
+			await page.goto('https://news.example/list?page=2');
+			return { ctx, page, errors };
+		};
+		const shown = (page, sel) => page.evaluate((s) => getComputedStyle(document.querySelector(s)).display !== 'none', sel);
+
+		let t = await open([plainScript], '<div data-ad>ad</div>');
+		await t.page.waitForTimeout(500);
+		check('page: script without the lists gets the rules for every site with its answer', !(await shown(t.page, '[data-ad]')));
+		const asked = await t.page.evaluate(() => window.__sent.find((m) => m.type === 'cosmetic'));
+		check('page: the path is sent along (for exceptions like bing.com/search?)', asked.path === '/list?page=2' && asked.all === true, asked);
+		await t.ctx.close();
+
+		t = await open(['delete Document.prototype.adoptedStyleSheets;', pageScript], '<div id="div-gpt-ad-1">ad</div>');
+		await t.page.waitForTimeout(500);
+		check('page: old WebView, script before the page has any element', !(await shown(t.page, '#div-gpt-ad-1')) && !t.errors.length, t.errors);
+		await t.ctx.close();
+
+		t = await open([pageScript], '<i class="x"></i>'.repeat(9000) + '<div class="ad-banner">ad</div>');
+		await t.page.waitForTimeout(1200);
+		check('page: an ad after 9000 other elements hides', !(await shown(t.page, '.ad-banner')));
+		await t.ctx.close();
+
+		t = await open([pageScript], `<div><p>It is better in the app</p><button onclick="window.__browser = 1"><span>Continue</span> <b>in browser</b></button></div>
+			<button onclick="window.__pay = 1">Continue to payment</button>`);
+		await t.page.waitForTimeout(400);
+		const app = await t.page.evaluate(() => ({ browser: window.__browser, pay: window.__pay }));
+		check('page: "app or browser?" is answered with the browser, other buttons are left alone', app.browser === 1 && !app.pay, app);
+		await t.ctx.close();
+
+		// TV: two OKs on a video = full screen; the remote's media keys.
+		t = await open([pageScript.replace('/*TV*/false', 'true')], '<div id="box" style="width:400px;height:300px"><video style="width:400px;height:300px"></video></div>', { hasTouch: true });
+		await t.page.evaluate(() => {
+			const v = document.querySelector('video');
+			let at = 50, paused = true;
+			Object.defineProperty(v, 'duration', { get: () => 120 });
+			Object.defineProperty(v, 'currentTime', { get: () => at, set: (x) => { at = x; } });
+			Object.defineProperty(v, 'paused', { get: () => paused });
+			v.play = () => { paused = false; return Promise.resolve(); };
+			v.pause = () => { paused = true; };
+		});
+		const keys = await t.page.evaluate(() => ['toggle', '10', '-10', 'toggle', 'other'].map((k) => window.__loltabMedia(k)));
+		check('tv: media keys play, jump and pause', keys.join() === 'r|50|120,r|60|120,r|50|120,p|50|120,', keys);
+		await t.page.touchscreen.tap(200, 150);
+		await t.page.waitForTimeout(600);
+		const once = await t.page.evaluate(() => !!document.fullscreenElement);
+		await t.page.touchscreen.tap(200, 150);
+		await t.page.touchscreen.tap(200, 150);
+		await t.page.waitForTimeout(500);
+		const twice = await t.page.evaluate(() => document.fullscreenElement && document.fullscreenElement.id);
+		check('tv: one OK does nothing special, two OKs put the video in full screen', !once && twice === 'box', { once, twice });
+		await t.ctx.close();
 	}
 
 	// ── youtube.js on a pretend YouTube watch page ─────────────────────────────────────────
@@ -157,7 +222,7 @@ try {
 		check('sponsorblock: sponsor skipped (31 s → 75 s)', sb.afterSponsor === 75, sb);
 		check('sponsorblock: toast says what was skipped', /Skipped sponsor/.test(sb.toast || ''), sb);
 		check('sponsorblock: end cards only marked, with a Skip button', sb.inOutro === 112 && /Skip end cards/.test(sb.pill || ''), sb);
-		check('sponsorblock: markers drawn on the timeline', sb.markers === 3, sb);
+		check('sponsorblock: markers drawn on the timeline', sb.markers === 4, sb);
 		check('sponsorblock: skips counted for the stats', sb.sent === 2, sb);
 		const clicked = await page.evaluate(() => {
 			document.querySelector('.loltab-pill').click();
@@ -180,6 +245,18 @@ try {
 		});
 		check('youtube: a showing ad is muted and run to its end', ad.during.muted && ad.during.rate === 16 && ad.during.time > 119, ad);
 		check('youtube: sound and speed come back after the ad', ad.after.muted === false && ad.after.rate === 1, ad);
+
+		// On to the next video from the middle of a muted part: the old video's parts must not touch it.
+		const next = await page.evaluate(async () => {
+			const v = document.querySelector('video');
+			window.__setTime(85);
+			const inside = v.muted;
+			history.pushState({}, '', '/watch?v=bbbbbbbbbbb');
+			const start = window.__setTime(3);
+			await new Promise((r) => setTimeout(r, 1200));
+			return { inside, start, muted: v.muted, marks: document.querySelectorAll('.loltab-sb-markers > div').length };
+		});
+		check('sponsorblock: the next video starts at its start, with sound and without old marks', next.inside && next.start === 3 && !next.muted && !next.marks, next);
 		await ctx.close();
 	}
 } finally {

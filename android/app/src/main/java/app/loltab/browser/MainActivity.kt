@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.app.SearchManager
 import android.app.UiModeManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -26,6 +27,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -56,6 +58,7 @@ import app.loltab.browser.filters.FilterLists
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 
@@ -129,10 +132,18 @@ class MainActivity : ComponentActivity() {
 	private var updateInfo: JSONObject? = null
 	private var lastBack = 0L
 	private var blockedUiPending = false
+	private var resumed = false
+
+	/** Taken away again in onDestroy: what stays on these lists keeps the whole closed window in memory. */
+	private val prefListener: (String) -> Unit = { key -> runOnUiThread { if (!isDestroyed) onPrefChanged(key) } }
+	private val listsListener: () -> Unit = { runOnUiThread { tabs.forEach { it.refreshScripts() } } }
+	private val syncApplied: (String) -> Unit = { message -> if (!isFinishing && !isDestroyed) onSettingsLoaded(message) }
+	private val syncMessage: (String) -> Unit = { if (!isFinishing && !isDestroyed) toast(it) }
 
 	// ── Start ────────────────────────────────────────────────────────────────────────────────
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
+		LoltabApp.startBrowsing(this)
 		isTv = detectTv()
 		hasTouch = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
 		palette = Palette.of(prefs.string(Prefs.KEY_THEME))
@@ -141,8 +152,8 @@ class MainActivity : ComponentActivity() {
 		val crash = LoltabApp.takeLastCrash(this)
 		buildViews()
 		applyOrientation()
-		prefs.onChange { key -> runOnUiThread { onPrefChanged(key) } }
-		Blocker.onRebuilt { runOnUiThread { tabs.forEach { it.refreshScripts() } } }
+		prefs.onChange(prefListener)
+		Blocker.onRebuilt(listsListener)
 
 		onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
 			override fun handleOnBackPressed() = onBack()
@@ -156,7 +167,10 @@ class MainActivity : ComponentActivity() {
 			}
 		}
 		val restored = restoreSession()
-		val fromIntent = handleIntent(intent)
+		// Opened again by Android (from Recents, after a restart): the link it was once opened with is among the tabs
+		// already; each time added another tab with it.
+		val reopened = savedInstanceState != null || intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+		val fromIntent = if (restored && reopened) false else handleIntent(intent)
 		if (!restored && !fromIntent) newTab(homeUrl(), foreground = true)
 		// Home is native and shows at once; the WebView (slow to start the first time) gets ready behind it.
 		root.post {
@@ -170,8 +184,8 @@ class MainActivity : ComponentActivity() {
 			Reports.crash(crash)
 		}
 		// Settings kept on Li'Server: the newer copy (from another TV) at start; a hello to Li'Server a little later.
-		LiSync.onApplied = { message -> if (!isFinishing && !isDestroyed) onSettingsLoaded(message) }
-		LiSync.onMessage = { if (!isFinishing && !isDestroyed) toast(it) }
+		LiSync.onApplied = syncApplied
+		LiSync.onMessage = syncMessage
 		Thread { LiSync.startupSync() }.start()
 		main.postDelayed({ Reports.hello() }, 10_000)
 
@@ -193,11 +207,13 @@ class MainActivity : ComponentActivity() {
 
 	override fun onResume() {
 		super.onResume()
-		current?.let { if (!it.onHome) it.webViewOrNull?.onResume() }
+		resumed = true
+		current?.let { if (!it.onHome) if (it.webViewOrNull == null) reopen(it) else it.webViewOrNull?.onResume() }
 		if (customView != null) enterImmersive()
 	}
 
 	override fun onPause() {
+		resumed = false
 		current?.webViewOrNull?.onPause()
 		saveSession()
 		Stats.save()
@@ -206,9 +222,23 @@ class MainActivity : ComponentActivity() {
 	}
 
 	override fun onDestroy() {
+		prefs.offChange(prefListener)
+		Blocker.offRebuilt(listsListener)
+		if (LiSync.onApplied === syncApplied) LiSync.onApplied = null
+		if (LiSync.onMessage === syncMessage) LiSync.onMessage = null
 		for (t in tabs) t.destroy()
 		tabs.clear()
 		super.onDestroy()
+	}
+
+	/** Almost no memory left: tabs you aren't looking at let go of their pages, before Android ends the page engine for all. */
+	override fun onTrimMemory(level: Int) {
+		super.onTrimMemory(level)
+		@Suppress("DEPRECATION")
+		if (level != ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && level < ComponentCallbacks2.TRIM_MEMORY_MODERATE) return
+		val now = current
+		// (not a page that opened the one you look at: signing in often works that way)
+		for (t in tabs) if (t !== now && t !== now?.parent && tabs.none { it.parent === t }) t.sleep()
 	}
 
 	private fun detectTv(): Boolean {
@@ -766,9 +796,8 @@ class MainActivity : ComponentActivity() {
 			t.leaveHomeToPage()
 			return
 		}
-		val w = t.webViewOrNull
 		when {
-			w != null && w.canGoBack() -> w.goBack()
+			t.stepBack() -> Unit
 			t.backToHome() -> Unit
 			t.parent != null || t.openedByPage -> closeTab(t)
 		}
@@ -849,13 +878,18 @@ class MainActivity : ComponentActivity() {
 		refreshChrome()
 	}
 
-	fun onWebViewReplaced(t: Tab) {
-		if (t === current) {
-			val w = t.webView
-			if (w.parent == null) content.addView(w, 0)
-			cursor.bringToFront()
-			if (!t.onHome) w.requestFocus()
-		}
+	/** The page engine stopped (see Tab): the page on screen opens again, now or when you come back to Loltab. */
+	fun onPageEngineGone(t: Tab) {
+		if (t !== current || isDestroyed) return
+		hideFullscreen() // its video went with the page
+		if (resumed) reopen(t) else refreshChrome()
+	}
+
+	private fun reopen(t: Tab) {
+		attachWebView(t)
+		t.ensureLoaded()
+		refreshChrome()
+		if (screen == null && panel == null && !address.hasFocus() && !t.onHome) focusContent()
 	}
 
 	// ── Keeping the toolbar up to date ───────────────────────────────────────────────────────
@@ -882,7 +916,7 @@ class MainActivity : ComponentActivity() {
 	private fun refreshChrome() {
 		val t = current ?: return
 		val w = t.webViewOrNull
-		backBtn.isEnabled = if (t.onHome) !w?.url.isNullOrEmpty() && w?.url != "about:blank" else (w?.canGoBack() == true || t.cameFromHome || t.parent != null || t.openedByPage)
+		backBtn.isEnabled = if (t.onHome) !w?.url.isNullOrEmpty() && w?.url != "about:blank" else (t.canStepBack() || t.cameFromHome || t.parent != null || t.openedByPage)
 		forwardBtn.isEnabled = !t.onHome && w?.canGoForward() == true
 		showHomeIfNeeded()
 		val web = !t.isInternal && t.url.startsWith("http")
@@ -913,7 +947,7 @@ class MainActivity : ComponentActivity() {
 		closePanels()
 		hideSuggestions()
 		focusBeforePanel = currentFocus
-		val scrim = FrameLayout(this)
+		val scrim = PanelHolder()
 		scrim.setBackgroundColor(ui.withAlpha(Color.BLACK, 0.35f))
 		scrim.isClickable = true
 		scrim.setOnClickListener { closePanels() }
@@ -921,6 +955,11 @@ class MainActivity : ComponentActivity() {
 		root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 		panel = scrim
 		(first ?: view).requestFocus()
+	}
+
+	/** The arrows stay inside a menu or a question while it is open (they went on to what lies behind it). */
+	private inner class PanelHolder : FrameLayout(this@MainActivity) {
+		override fun focusSearch(focused: View?, direction: Int): View? = FocusFinder.getInstance().findNextFocus(this, focused, direction)
 	}
 
 	fun closePanels(): Boolean {
@@ -1191,7 +1230,7 @@ class MainActivity : ComponentActivity() {
 		val top = LinearLayout(this)
 		top.gravity = Gravity.CENTER_VERTICAL
 		val icon = ImageView(this)
-		val bmp = t.icon ?: t.pageHost?.let { h -> Store.iconFile(h).takeIf { it.isFile }?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }
+		val bmp = t.icon ?: t.pageHost?.let { Store.icon(it) }
 		if (bmp != null) icon.setImageBitmap(bmp) else {
 			icon.setImageResource(if (t.isInternal) R.drawable.ic_launcher else R.drawable.ic_globe)
 			if (!t.isInternal) icon.imageTintList = ColorStateList.valueOf(palette.text3)
@@ -1262,11 +1301,7 @@ class MainActivity : ComponentActivity() {
 		if (t.onHome) {
 			if (t.leaveHomeToPage()) return
 		} else {
-			val w = t.webViewOrNull
-			if (w != null && w.canGoBack()) {
-				w.goBack()
-				return
-			}
+			if (t.stepBack()) return
 			if (t.backToHome()) return
 			if ((t.parent != null || t.openedByPage) && tabs.size > 1) {
 				closeTab(t)
@@ -1743,7 +1778,9 @@ class MainActivity : ComponentActivity() {
 		for (t in tabs) {
 			if (t.url.isEmpty() || t.incognito) continue
 			if (t === current) active = list.length()
-			list.put(JSONObject().put("url", t.url).put("title", t.title))
+			// A page that didn't load: its own address, so the next start tries it again (not "Can't open this page").
+			val failed = if (Internal.pageOf(t.url) in Internal.PAGES) Uri.parse(t.url).getQueryParameter("u") else null
+			list.put(JSONObject().put("url", failed ?: t.url).put("title", if (failed == null) t.title else ""))
 		}
 		prefs.set(Prefs.KEY_SESSION, JSONObject().put("tabs", list).put("active", active))
 	}
@@ -1754,7 +1791,8 @@ class MainActivity : ComponentActivity() {
 		val list = s.optJSONArray("tabs") ?: return false
 		for (i in 0 until list.length()) {
 			val o = list.optJSONObject(i) ?: continue
-			val url = o.optString("url")
+			var url = o.optString("url")
+			if (Internal.pageOf(url) in Internal.PAGES) url = Uri.parse(url).getQueryParameter("u").orEmpty()
 			if (url.isEmpty()) continue
 			val t = Tab(this, ++nextTabId)
 			t.loadLater(url, o.optString("title"))
@@ -1886,11 +1924,7 @@ class MainActivity : ComponentActivity() {
 			},
 			"Take it off the list" to {
 				val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.").orEmpty()
-				val all = Store.historyJson(null, 5000)
-				for (i in 0 until all.length()) {
-					val u = all.optJSONObject(i)?.optString("url") ?: continue
-					if (Uri.parse(u).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") == host) Store.removeHistory(u)
-				}
+				Store.removeHistoryWhere { Uri.parse(it).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") == host }
 				after()
 			},
 		))
@@ -2021,11 +2055,17 @@ class MainActivity : ComponentActivity() {
 	// ── Updates from the screens ─────────────────────────────────────────────────────────────
 	fun updateInfoNow(): JSONObject? = updateInfo
 
+	private val installing = AtomicBoolean()
+
 	fun installUpdateFromUi() {
+		// OK pressed twice: two downloads wrote the same file at once, and Android refused it.
+		if (!installing.compareAndSet(false, true)) return
 		Thread {
 			try {
 				installUpdate()
+				installing.set(false)
 			} catch (e: Exception) {
+				installing.set(false)
 				runOnUiThread {
 					if (e.message == "permission") {
 						toast("Allow Loltab to install apps, then press Install again")
@@ -2035,6 +2075,8 @@ class MainActivity : ComponentActivity() {
 						Reports.problem("update failed", e.message ?: e.toString())
 					}
 					homeView?.showUpdate(updateInfo)
+					homeView?.downloadEnded()
+					(screen as? SettingsScreen)?.downloadEnded()
 				}
 			}
 		}.start()

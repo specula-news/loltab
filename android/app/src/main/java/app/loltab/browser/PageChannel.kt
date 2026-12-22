@@ -12,6 +12,9 @@ import java.util.concurrent.Executors
 object PageChannel {
 	private val pool = Executors.newFixedThreadPool(3)
 
+	/** SponsorBlock's answers can take many seconds: on their own threads, so hiding ads on pages doesn't wait for them. */
+	private val sponsorPool = Executors.newFixedThreadPool(2)
+
 	// ── Any page ─────────────────────────────────────────────────────────────────────────────
 	fun onPageMessage(tab: Tab, text: String, origin: Uri?, isMainFrame: Boolean, reply: (String) -> Unit) {
 		val m = try {
@@ -28,7 +31,7 @@ object PageChannel {
 		val top = m.optString("top").ifEmpty { tab.pageHost ?: host }
 		when (m.optString("type")) {
 			"cosmetic" -> pool.execute {
-				val o = Blocker.cosmeticJson(host)
+				val o = Blocker.cosmeticJson(host, m.optString("path").ifEmpty { "/" }, m.optBoolean("all"))
 				if (!Blocker.isOn(top)) o.put("off", true)
 				answer(o)
 			}
@@ -43,7 +46,7 @@ object PageChannel {
 				answer(JSONObject().put("selectors", selectors))
 			}
 			"ytConfig" -> answer(youtubeConfig(tab, top))
-			"sponsor" -> pool.execute {
+			"sponsor" -> sponsorPool.execute {
 				val cats = ArrayList<String>()
 				val a = m.optJSONArray("categories") ?: JSONArray()
 				for (i in 0 until a.length()) cats.add(a.optString(i))
@@ -119,7 +122,7 @@ object PageChannel {
 				null
 			}
 			"back" -> ui {
-				if (tab.webView.canGoBack()) tab.webView.goBack() else tab.showHome()
+				if (!tab.stepBack()) tab.showHome()
 				null
 			}
 			"allowOnce" -> ui {

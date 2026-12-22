@@ -91,16 +91,24 @@ object FilterLists {
 	/** The list's text: the downloaded copy, else the one built into the app, else null. */
 	fun text(context: Context, list: FilterList): String? {
 		val f = file(context, list.id)
+		// readBytes, not readText: that one goes through a growing buffer several times the list's size.
 		if (f.isFile && f.length() > 0) return try {
-			f.readText()
+			String(f.readBytes())
 		} catch (e: Exception) {
 			null
 		}
 		return try {
-			context.assets.open("filters/${list.id}.txt").bufferedReader().use { it.readText() }
+			String(context.assets.open("filters/${list.id}.txt").use { it.readBytes() })
 		} catch (e: Exception) {
 			null
 		}
+	}
+
+	private fun builtIn(context: Context, id: String): Boolean = try {
+		context.assets.open("filters/$id.txt").close()
+		true
+	} catch (e: Exception) {
+		false
 	}
 
 	/** Builds a blocker from every list that's switched on. */
@@ -127,7 +135,7 @@ object FilterLists {
 		var ok = 0
 		val errors = ArrayList<String>()
 		for (l in enabled(prefs)) {
-			if (missingOnly && text(context, l) != null) continue
+			if (missingOnly && (file(context, l.id).length() > 0 || builtIn(context, l.id))) continue
 			var done = false
 			var last: String? = null
 			for (url in l.urls) {
@@ -169,12 +177,6 @@ object FilterLists {
 		val out = JSONArray()
 		for (l in ALL) {
 			val f = file(context, l.id)
-			val builtIn = try {
-				context.assets.open("filters/${l.id}.txt").close()
-				true
-			} catch (e: Exception) {
-				false
-			}
 			out.put(
 				JSONObject()
 					.put("id", l.id)
@@ -182,7 +184,7 @@ object FilterLists {
 					.put("about", l.about)
 					.put("on", on.optBoolean(l.id, l.on))
 					.put("downloaded", if (f.isFile) f.lastModified() else 0L)
-					.put("builtIn", builtIn)
+					.put("builtIn", builtIn(context, l.id))
 			)
 		}
 		return out

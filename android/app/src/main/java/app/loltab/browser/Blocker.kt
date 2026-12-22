@@ -36,9 +36,12 @@ object Blocker {
 	private lateinit var app: Context
 	private lateinit var prefs: Prefs
 
+	/** Loads the lists in the background. Once per process: calling it again does nothing. */
+	@Synchronized
 	fun start(context: Context, p: Prefs) {
-		app = context.applicationContext
+		if (::app.isInitialized) return
 		prefs = p
+		app = context.applicationContext
 		rebuild(firstTime = true)
 	}
 
@@ -46,26 +49,36 @@ object Blocker {
 		synchronized(listeners) { listeners.add(l) }
 	}
 
+	/** Takes away what [onRebuilt] added (a closed screen would stay in memory through it). */
+	fun offRebuilt(l: () -> Unit) {
+		synchronized(listeners) { listeners.remove(l) }
+	}
+
 	/** Loads the lists again (after an update or a change in Settings) in the background. */
 	fun rebuild(firstTime: Boolean = false, downloadMissing: Boolean = false) {
 		worker.execute {
-			try {
-				if (downloadMissing) FilterLists.update(app, prefs, missingOnly = true)
-				val e = FilterLists.build(app, prefs)
-				engine = e
-				genericJson = JSONArray(e.genericSelectors()).toString()
-				generation++
-			} catch (t: Throwable) {
-				if (engine == null) engine = FilterEngine().also { it.finish() }
-			} finally {
-				ready.countDown()
-			}
-			if (!firstTime) synchronized(listeners) { listeners.toList() }.forEach { it() }
+			load(downloadMissing)
 			if (firstTime && prefs.bool(Prefs.KEY_LISTS_AUTO) && FilterLists.dueForUpdate(prefs)) updateLists(null)
 		}
 	}
 
-	/** Downloads new copies of the lists, then rebuilds. [done] gets (lists updated, errors). */
+	/** On the worker: builds the engine, then tells the tabs (also the first time: a tab opened before has a script without the lists). */
+	private fun load(downloadMissing: Boolean = false) {
+		try {
+			if (downloadMissing) FilterLists.update(app, prefs, missingOnly = true)
+			val e = FilterLists.build(app, prefs)
+			engine = e
+			genericJson = JSONArray(e.genericSelectors()).toString()
+			generation++
+		} catch (t: Throwable) {
+			if (engine == null) engine = FilterEngine().also { it.finish() }
+		} finally {
+			ready.countDown()
+		}
+		synchronized(listeners) { listeners.toList() }.forEach { it() }
+	}
+
+	/** Downloads new copies of the lists, then rebuilds. [done] gets (lists updated, errors) when the new lists are in use. */
 	fun updateLists(done: ((Int, List<String>) -> Unit)?) {
 		worker.execute {
 			val (ok, errors) = try {
@@ -73,18 +86,23 @@ object Blocker {
 			} catch (t: Throwable) {
 				Pair(0, listOf(t.message ?: "failed"))
 			}
-			if (ok > 0) rebuild()
+			if (ok > 0) load()
 			done?.invoke(ok, errors)
 		}
 	}
 
+	/** Until when requests wait for the lists (System.nanoTime); set by the first one that has to wait. */
+	private var waitUntil: Long? = null
+
+	/** While the lists load: requests wait 4 seconds together, not each. A page asks for its files one after the other. */
 	private fun waitReady(): FilterEngine? {
 		engine?.let { return it }
-		ready.await(4, TimeUnit.SECONDS)
+		val until = synchronized(ready) { waitUntil ?: (System.nanoTime() + 4_000_000_000L).also { waitUntil = it } }
+		ready.await(until - System.nanoTime(), TimeUnit.NANOSECONDS)
 		return engine
 	}
 
-	fun isOn(pageHost: String?): Boolean = prefs.bool(Prefs.KEY_ADBLOCK) && !prefs.allowlisted(pageHost)
+	fun isOn(pageHost: String?): Boolean = ::prefs.isInitialized && prefs.bool(Prefs.KEY_ADBLOCK) && !prefs.allowlisted(pageHost)
 
 	/**
 	 * Should a WebView load this? Never blocks Loltab's own pages. On the main thread pass
@@ -97,12 +115,18 @@ object Blocker {
 		return e.match(url, host, pageHost, type)
 	}
 
-	/** What the page script needs to hide things on [host]. */
-	fun cosmeticJson(host: String): JSONObject {
+	/**
+	 * What the page script needs to hide things on [host]. [path]: the rest of the page's address. [all]: also the
+	 * selectors for every site, for a script that was made before the lists were ready.
+	 */
+	fun cosmeticJson(host: String, path: String = "/", all: Boolean = false): JSONObject {
 		val out = JSONObject()
 		if (!isOn(host)) return out.put("off", true)
-		val e = waitReady() ?: return out.put("off", true)
-		val c = e.cosmetic(host)
+		// The page doesn't wait for this answer, and "off" would be for as long as it is open: rather late than off.
+		if (engine == null) ready.await(20, TimeUnit.SECONDS)
+		val e = engine ?: return out.put("off", true)
+		val c = e.cosmetic(host, path)
+		if (all) out.put("all", JSONArray(e.genericSelectors()))
 		return out
 			.put("off", false)
 			.put("hide", JSONArray(c.hide))

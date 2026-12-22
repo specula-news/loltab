@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import app.loltab.browser.filters.FilterLists
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Loltab's settings, kept as one JSON object. The Settings page reads them all at once
@@ -13,7 +14,16 @@ import org.json.JSONObject
 class Prefs(context: Context) {
 	private val sp: SharedPreferences = context.getSharedPreferences("loltab", Context.MODE_PRIVATE)
 	private val data: JSONObject = load()
-	private val listeners = ArrayList<(String) -> Unit>()
+	private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+	/** [KEY_ALLOW] ready to use: it is asked for every request of every page, so it isn't read out of the JSON each time. */
+	@Volatile
+	private var allowHosts: List<String> = readAllow()
+
+	private fun readAllow(): List<String> {
+		val a = data.optJSONArray(KEY_ALLOW) ?: return emptyList()
+		return (0 until a.length()).map { a.optString(it) }
+	}
 
 	private fun load(): JSONObject {
 		val saved = try {
@@ -74,14 +84,20 @@ class Prefs(context: Context) {
 				else -> value?.toString() ?: return false
 			}
 			data.put(key, v)
+			if (key == KEY_ALLOW) allowHosts = readAllow()
 			sp.edit().putString(KEY_SETTINGS, data.toString()).apply()
 		}
-		for (l in listeners.toList()) l(key)
+		for (l in listeners) l(key)
 		return true
 	}
 
 	fun onChange(listener: (String) -> Unit) {
 		listeners.add(listener)
+	}
+
+	/** A closed window stops listening (else it stays in memory, and acts on every change once more). */
+	fun offChange(listener: (String) -> Unit) {
+		listeners.remove(listener)
 	}
 
 	/**
@@ -110,9 +126,10 @@ class Prefs(context: Context) {
 				data.put(key, v)
 				changed.add(key)
 			}
+			if (KEY_ALLOW in changed) allowHosts = readAllow()
 			if (changed.isNotEmpty()) sp.edit().putString(KEY_SETTINGS, data.toString()).apply()
 		}
-		for (key in changed) for (l in listeners.toList()) l(key)
+		for (key in changed) for (l in listeners) l(key)
 		return changed
 	}
 
@@ -133,11 +150,7 @@ class Prefs(context: Context) {
 	/** Hosts where ad blocking is switched off ("Ad blocking on this site"). */
 	fun allowlisted(host: String?): Boolean {
 		if (host.isNullOrEmpty()) return false
-		val list = array(KEY_ALLOW)
-		for (i in 0 until list.length()) {
-			val h = list.optString(i)
-			if (host == h || host.endsWith(".$h")) return true
-		}
+		for (h in allowHosts) if (host == h || host.endsWith(".$h")) return true
 		return false
 	}
 

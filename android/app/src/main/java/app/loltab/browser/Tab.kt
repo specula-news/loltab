@@ -8,6 +8,7 @@ import android.net.Uri
 import org.json.JSONObject
 import android.net.http.SslError
 import android.os.Message
+import android.os.SystemClock
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -34,6 +35,7 @@ import app.loltab.browser.filters.FilterEngine
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 /** One browser tab: a WebView with Loltab's blocker, page scripts and pop-up rules. */
@@ -79,7 +81,7 @@ class Tab(
 	val blocked = AtomicInteger()
 
 	/** Hosts the user chose to open anyway from the "blocked page" screen. */
-	val allowOnce = HashSet<String>()
+	val allowOnce: MutableSet<String> = Collections.synchronizedSet(HashSet<String>())
 
 	/** Desktop sites in this tab (null = the setting's default). */
 	var desktop: Boolean? = null
@@ -352,9 +354,36 @@ class Tab(
 	/** Back from this tab's first page (it came from Home): Home again. */
 	fun backToHome(): Boolean {
 		if (onHome || !cameFromHome) return false
-		if (wv?.canGoBack() == true) return false
+		if (canStepBack()) return false
 		cameFromHome = false
 		showHome()
+		return true
+	}
+
+	/**
+	 * How far Back goes in this tab, or 0: past a page that didn't load. Loltab's own error page stands on top of it,
+	 * and one step back only tried it again and brought the same error, so Back never got any further.
+	 */
+	private fun backSteps(): Int {
+		val w = wv ?: return 0
+		if (!w.canGoBack()) return 0
+		var steps = 1
+		if (Internal.pageOf(w.url) == "error") {
+			val failed = Uri.parse(w.url).getQueryParameter("u")
+			val list = w.copyBackForwardList()
+			while (w.canGoBackOrForward(-steps) && list.getItemAtIndex(list.currentIndex - steps)?.url == failed) steps++
+			if (!w.canGoBackOrForward(-steps)) return 0
+		}
+		return steps
+	}
+
+	fun canStepBack(): Boolean = backSteps() > 0
+
+	/** One page back; false when there is none. */
+	fun stepBack(): Boolean {
+		val steps = backSteps()
+		if (steps <= 0) return false
+		wv?.goBackOrForward(-steps)
 		return true
 	}
 
@@ -364,9 +393,11 @@ class Tab(
 		webView.loadUrl(page)
 	}
 
+	private fun errorPage(target: String, message: String): String =
+		Internal.url("error") + "?u=" + Uri.encode(target) + "&e=" + Uri.encode(message)
+
 	private fun showError(target: String, message: String) {
-		val page = Internal.url("error") + "?u=" + Uri.encode(target) + "&e=" + Uri.encode(message)
-		webView.loadUrl(page)
+		webView.loadUrl(errorPage(target, message))
 	}
 
 	fun destroy() {
@@ -397,7 +428,10 @@ class Tab(
 				blocked.set(0)
 				activity.onBlockedCountChanged(this@Tab)
 				val type = if (firstNavigation) FilterEngine.T_POPUP else FilterEngine.T_DOCUMENT
-				val v = Blocker.decide(url, host, host, type)
+				var v = Blocker.decide(url, host, host, type)
+				// A pop-up: also the rules for the site that opened it ("not from other sites", "only on this site").
+				val opener = if (firstNavigation) parent?.pageHost else null
+				if (!v.block && opener != null && Blocker.isOn(host)) v = Blocker.decide(url, host, opener, type)
 				if (v.block && !allowOnce.contains(host)) {
 					if (firstNavigation && activity.prefs.bool(Prefs.KEY_POPUPS)) {
 						// A pop-up to an ad: close it.
@@ -482,7 +516,7 @@ class Tab(
 				if (Scripts.isYouTube(u)) view.evaluateJavascript(Scripts.youtube(activity), null)
 			}
 			if (!internalPage && !incognito) Store.addHistory(u, view.title)
-			CookieManager.getInstance().flush()
+			LoltabApp.saveCookies()
 			activity.onTabChanged(this@Tab)
 		}
 
@@ -518,7 +552,7 @@ class Tab(
 		override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
 			// The page ran out of memory or crashed: start this tab again instead of closing Loltab.
 			Reports.problem("page crashed", "the page engine stopped on ${Uri.parse(url).host ?: "a page"} (crash or out of memory)")
-			activity.runOnUiThread { restartWebView() }
+			activity.runOnUiThread { if (wv === view) pageEngineGone() }
 			return true
 		}
 	}
@@ -526,12 +560,38 @@ class Tab(
 	private fun empty(): WebResourceResponse =
 		WebResourceResponse("text/plain", "utf-8", 204, "No Content", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
 
-	private fun restartWebView() {
-		val old = webView
-		val target = url
-		val parentView = old.parent as? android.view.ViewGroup
-		val index = parentView?.indexOfChild(old) ?: -1
-		parentView?.removeView(old)
+	/**
+	 * The page engine stopped: it crashed, or Android took its memory while Loltab was in the background. All tabs share
+	 * it, so every tab gets this. The page on screen opens again; the others when you go to them (all at once ran out of
+	 * memory again, and a video could start to play behind another app). A page that does it twice in a row isn't opened
+	 * a third time by itself.
+	 */
+	private fun pageEngineGone() {
+		val now = SystemClock.elapsedRealtime()
+		val again = now - goneAt < 30_000
+		goneAt = now
+		dropWebView()
+		if (onHome) {
+			activity.onTabChanged(this)
+			return
+		}
+		if (again && !internalPage) pendingUrl = errorPage(url, "The page stopped twice in a row. It may need more memory than this device has.")
+		activity.onPageEngineGone(this)
+	}
+
+	private var goneAt = 0L
+
+	/** The TV is short of memory: a tab in the background lets go of its page and loads it again when you open it. */
+	fun sleep() {
+		if (wv == null || onHome || incognito || openedByPage || !url.startsWith("http")) return
+		dropWebView()
+	}
+
+	/** Away with the WebView; the tab keeps its address and loads it when it is shown again. */
+	private fun dropWebView() {
+		val old = wv ?: return
+		wv = null
+		(old.parent as? android.view.ViewGroup)?.removeView(old)
 		try {
 			old.destroy()
 		} catch (e: Exception) {
@@ -541,12 +601,8 @@ class Tab(
 		scriptGeneration = -1
 		sizeScript = null
 		sizeCfg = ""
-		wv = null
-		val fresh = createWebView()
-		wv = fresh
-		if (parentView != null) parentView.addView(fresh, maxOf(0, index))
-		activity.onWebViewReplaced(this)
-		if (target.isNotEmpty() && !Internal.isHome(target)) fresh.loadUrl(target) else showHome()
+		progress = 100
+		if (!onHome) pendingUrl = url.ifEmpty { Internal.HOME }
 	}
 
 	// ── Browser features ─────────────────────────────────────────────────────────────────────

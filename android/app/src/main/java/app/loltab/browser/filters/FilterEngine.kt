@@ -13,19 +13,23 @@ package app.loltab.browser.filters
  * `$first-party`, `$domain=`, resource types, `$important`, `$document`, `$popup`, `$all`,
  * `$elemhide` / `$generichide` exceptions, `/regex/` rules, hosts files and plain domain lists,
  * `##` element hiding and `#@#` exceptions. Rules that need anything else (scriptlets, redirects,
- * `$removeparam`, procedural selectors…) are left out rather than guessed at.
+ * `$removeparam`, `$badfilter`, procedural selectors…) are left out rather than guessed at.
+ *
+ * Made for a TV with little memory: over 100,000 rules are kept as small objects that share their options, and
+ * looking one up makes no strings.
  */
 class FilterEngine {
 	// ── Network rules ──────────────────────────────────────────────────────────────────────────
-	private val hostBlock = HashMap<String, MutableList<NetRule>>()
-	private val hostAllow = HashMap<String, MutableList<NetRule>>()
-	private val tokenBlock = HashMap<String, MutableList<NetRule>>()
-	private val tokenAllow = HashMap<String, MutableList<NetRule>>()
+	private val hostBlock = RuleTable()
+	private val hostAllow = RuleTable()
+	private val tokenBlock = RuleTable()
+	private val tokenAllow = RuleTable()
+	/** Rules without a word to find them by (regexes, "*$script,domain=…"): tried one by one, see [Page]. */
 	private val fallbackBlock = ArrayList<NetRule>()
 	private val fallbackAllow = ArrayList<NetRule>()
 
 	/** Exceptions for whole pages ($document, $elemhide, $generichide), by host and the rest. */
-	private val pageExceptions = HashMap<String, MutableList<NetRule>>()
+	private val pageExceptions = RuleTable()
 	private val pageExceptionsOther = ArrayList<NetRule>()
 
 	/** Hosts from hosts files and plain domain lists: blocked everywhere, pages included. */
@@ -52,7 +56,10 @@ class FilterEngine {
 		private set
 	var skippedRules = 0
 		private set
-	private var finished = false
+
+	/** While loading: options by their text, and site names, so that equal ones are kept once. */
+	private val optionCache = HashMap<String, Options>()
+	private val names = HashMap<String, String>()
 
 	// ── Loading ────────────────────────────────────────────────────────────────────────────────
 	/**
@@ -87,12 +94,29 @@ class FilterEngine {
 		if (c == '!' || c == '[') return
 		// "# comment" in hosts files; "##.ad" and "#@#.ad" are element hiding rules.
 		if (c == '#' && !text.startsWith("##", a) && !text.startsWith("#@#", a)) return
+		if (c == '|' && addHostRule(text, a, b)) return
 		val line = text.substring(a, b)
 		try {
 			parse(line)
 		} catch (e: Exception) {
 			skippedRules++
 		}
+	}
+
+	/** The short way for "||ads.example^" and "||ads.example^$third-party", most lines of a list; false = take the long way. */
+	private fun addHostRule(text: String, a: Int, b: Int): Boolean {
+		if (!text.startsWith("||", a)) return false
+		var i = a + 2
+		while (i < b && isHostChar(text[i])) i++
+		if (i == a + 2 || i >= b || text[i] != '^' || text[i - 1] == '.') return false
+		var opts = NO_OPTIONS
+		if (i + 1 < b) {
+			if (text[i + 1] != '$') return false
+			opts = optionCache[text.substring(i + 2, b)] ?: return false
+		}
+		networkRules++
+		hostBlock.add(NetRule(null, text.substring(a + 2, i), null, false, false, opts))
+		return true
 	}
 
 	private fun parse(line: String) {
@@ -102,9 +126,7 @@ class FilterEngine {
 			parseCosmetic(line, hash.first, hash.second)
 			return
 		}
-		if (line.contains("#?#") || line.contains("#$#") || line.contains("#%#") || line.contains("#@?#") ||
-			line.contains("#@$#") || line.contains("#@%#") || line.contains("$$") || line.contains("$@$")
-		) {
+		if (line.contains("$$") || line.contains("$@$")) {
 			skippedRules++
 			return
 		}
@@ -222,12 +244,8 @@ class FilterEngine {
 			pattern = line.substring(0, dollar)
 			optionText = line.substring(dollar + 1)
 		}
-		val opts = Options()
-		if (optionText != null && !opts.parse(optionText, exception)) {
-			skippedRules++
-			return
-		}
-		if (opts.badfilter) {
+		val opts = optionsFor(optionText, exception)
+		if (opts == null || opts.badfilter) {
 			skippedRules++
 			return
 		}
@@ -239,19 +257,36 @@ class FilterEngine {
 		// "@@||site^$document", "$elemhide", "$generichide": about whole pages, kept apart.
 		if (exception && opts.flags != 0) {
 			val h = rule.host
-			if (h != null) pageExceptions.getOrPut(h) { ArrayList(1) }.add(rule) else pageExceptionsOther.add(rule)
+			if (h != null) pageExceptions.add(rule) else pageExceptionsOther.add(rule)
 			if (opts.typeMask == 0) return
+			// The same rule again for its request types: a rule can be in one table only.
+			addRule(NetRule(input, h, rule.pattern, rule.isRegex, true, opts))
+			return
 		}
-		val host = rule.host
-		when {
-			host != null && rule.pattern == null -> (if (exception) hostAllow else hostBlock).getOrPut(host) { ArrayList(1) }.add(rule)
-			host != null -> (if (exception) hostAllow else hostBlock).getOrPut(host) { ArrayList(1) }.add(rule)
-			else -> {
-				val token = if (rule.isRegex) null else bestToken(rule.pattern ?: "", rule.startAnchor)
-				if (token == null) (if (exception) fallbackAllow else fallbackBlock).add(rule)
-				else (if (exception) tokenAllow else tokenBlock).getOrPut(token) { ArrayList(1) }.add(rule)
-			}
+		addRule(rule)
+	}
+
+	private fun addRule(rule: NetRule) {
+		val exception = rule.exception
+		if (rule.host != null) {
+			(if (exception) hostAllow else hostBlock).add(rule)
+			return
 		}
+		rule.token = if (rule.isRegex) null else bestToken(rule.pattern ?: "")
+		if (rule.token == null) (if (exception) fallbackAllow else fallbackBlock).add(rule)
+		else (if (exception) tokenAllow else tokenBlock).add(rule)
+	}
+
+	/** The options after the "$" (shared by the rules with the same ones), or null when Loltab can't honour them. */
+	private fun optionsFor(text: String?, exception: Boolean): Options? {
+		if (text == null) return NO_OPTIONS
+		// "$document" and the like mean something else in an exception.
+		val key = if (exception) "@@$text" else text
+		optionCache[key]?.let { return it }
+		val o = Options(text)
+		if (!o.parse(text, exception, names)) return null
+		optionCache[key] = o
+		return o
 	}
 
 	/** Index of the "$" that starts the options, or -1 (a "$" inside a regex or path isn't one). */
@@ -261,10 +296,8 @@ class FilterEngine {
 		val rest = line.substring(i + 1)
 		// Options are words, "=", "~", "|", ",", ".", "-" and "*" (in domain lists).
 		if (rest.any { !(it.isLetterOrDigit() || it in "=~|,._-*:/") }) return -1
-		if (line.startsWith("/") && line.length > 1) {
-			// "/regex/$script": the "$" after the closing slash.
-			if (i > 0 && line[i - 1] != '/') return -1
-		}
+		// "/ads$|banner/" is one whole regex: its "$" doesn't start options. "/regex/$script" and "/path/ad.$image" have them.
+		if (line.startsWith("/") && line.endsWith("/") && line[i - 1] != '/') return -1
 		return i
 	}
 
@@ -273,42 +306,49 @@ class FilterEngine {
 		if (p.length > 2 && p.startsWith("/") && p.endsWith("/")) {
 			val body = p.substring(1, p.length - 1)
 			// Regexes made for uBlock's JavaScript engine; Java's is close enough for the simple ones.
-			return NetRule(text, null, body, true, false, exception, opts)
+			return NetRule(text, null, body, true, exception, opts)
 		}
 		if (p == "" || p == "*" || p == "|" || p == "||") {
 			// "$domain=…" alone, "*$popup": applies to everything (narrowed by its options).
 			if (opts.includeDomains == null && opts.flags == 0 && !exception) return null
-			return NetRule(text, null, "", false, false, exception, opts)
+			return NetRule(text, null, "", false, exception, opts)
 		}
 		p = p.lowercase()
 		if (p.startsWith("||")) {
 			val rest = p.substring(2)
 			var end = 0
 			while (end < rest.length && rest[end] !in "/^*|?:") end++
-			val host = rest.substring(0, end).trimEnd('.')
+			val host = rest.substring(0, end)
 			val tail = rest.substring(end)
-			if (host.isEmpty() || !HOST_CHARS.matches(host) || tail.startsWith("*") || !host.contains('.') && tail.isNotEmpty() && tail[0] != '^' && tail[0] != '/') {
+			// "||adservice.google." means every ending (.com, .se…): not a host to look up.
+			if (host.isEmpty() || host.endsWith(".") || !host.all { isHostChar(it) } || tail.startsWith("*") || !host.contains('.') && tail.isNotEmpty() && tail[0] != '^' && tail[0] != '/') {
 				// "||*.example" and the like: keep as a plain pattern.
-				return NetRule(text, null, p, false, false, exception, opts)
+				return NetRule(ownText(text, p, opts, exception), null, p, false, exception, opts)
 			}
 			val pureHost = tail.isEmpty() || tail == "^" || tail == "^|"
-			return if (pureHost) NetRule(text, host, null, false, true, exception, opts)
-			else NetRule(text, host, p, false, true, exception, opts)
+			return if (pureHost) NetRule(ownText(text, "||$host^", opts, exception), host, null, false, exception, opts)
+			else NetRule(ownText(text, p, opts, exception), host, p, false, exception, opts)
 		}
 		while (p.startsWith("*")) p = p.substring(1)
 		while (p.endsWith("*") && !p.endsWith("\\*")) p = p.substring(0, p.length - 1)
 		if (p.isEmpty()) {
 			if (opts.includeDomains == null && opts.flags == 0 && !exception) return null
-			return NetRule(text, null, "", false, false, exception, opts)
+			return NetRule(text, null, "", false, exception, opts)
 		}
 		// Very short generic patterns ("ad", "-ad-") without any restriction would block half the web.
 		if (p.length < 3 && opts.includeDomains == null && !exception) return null
-		return NetRule(text, null, p, false, p.startsWith("|"), exception, opts)
+		return NetRule(ownText(text, p, opts, exception), null, p, false, exception, opts)
 	}
 
+	/** A rule's text, or null when it can be put together from the rule's parts (then it isn't kept twice). */
+	private fun ownText(text: String, pattern: String, opts: Options, exception: Boolean): String? =
+		if (NetRule.textOf(pattern, opts, exception) == text) null else text
+
 	/** The most specific word in a pattern that a matching URL must contain, or null. */
-	private fun bestToken(pattern: String, anchored: Boolean): String? {
+	private fun bestToken(pattern: String): String? {
+		val anchored = pattern.startsWith("|")
 		var best: String? = null
+		var common: String? = null
 		var i = 0
 		val n = pattern.length
 		while (i < n) {
@@ -327,9 +367,14 @@ class FilterEngine {
 			if (e == n) continue // could be the start of a longer word in the URL
 			val tok = pattern.substring(s, e)
 			if (tok.length < 2 || tok in BAD_TOKENS) continue
+			if (tok in COMMON_TOKENS) {
+				common = tok
+				continue
+			}
 			if (best == null || tok.length > best.length) best = tok
 		}
-		return best
+		// "/d.gif?": better found by "gif" than tried for every address.
+		return best ?: common
 	}
 
 	/** Call once after loading all lists. */
@@ -339,7 +384,8 @@ class FilterEngine {
 			val key = selectorKey(s) ?: continue
 			genericKeyed[key]?.remove(s)
 		}
-		finished = true
+		optionCache.clear()
+		names.clear()
 	}
 
 	// ── Matching ───────────────────────────────────────────────────────────────────────────────
@@ -350,11 +396,10 @@ class FilterEngine {
 	fun match(url: String, host: String, pageHost: String?, type: Int): Verdict {
 		val u = url.lowercase()
 		val h = host.lowercase().trimEnd('.')
-		val thirdParty = if (pageHost == null) null else !sameSite(h, pageHost)
-		val ctx = Ctx(u, h, pageHost?.lowercase(), type, thirdParty)
-
+		val page = pageFor(pageHost)
 		// A page allowed with "@@||site^$document" loads everything.
-		if (pageHost != null && pageAllowed(pageHost)) return Verdict.ALLOW
+		if (page.allowed) return Verdict.ALLOW
+		val ctx = Ctx(u, h, page, type)
 
 		var block: NetRule? = null
 		if (type == T_DOCUMENT || type == T_POPUP) {
@@ -366,20 +411,53 @@ class FilterEngine {
 		if (block == null) return Verdict.NONE
 		if (block.opts.important) return Verdict(true, block.text, true)
 		val allow = findAllow(ctx)
-		if (allow != null) return Verdict(false, allow.text, false)
+		if (allow != null) {
+			// An $important rule wins over exceptions, also when another rule was found before it.
+			val important = findBlock(ctx, importantOnly = true) ?: return Verdict(false, allow.text, false)
+			return Verdict(true, important.text, true)
+		}
 		return Verdict(true, if (block === PLAIN_HOST_RULE) "$h (hosts list)" else block.text, false)
 	}
 
 	/** True when the page itself is allowed by a `$document` exception. */
-	fun pageAllowed(pageHost: String): Boolean = pageFlags(pageHost) and F_DOCUMENT != 0
+	fun pageAllowed(pageHost: String): Boolean = pageFor(pageHost).allowed
 
-	/** F_DOCUMENT / F_ELEMHIDE / F_GENERICHIDE exceptions that apply to the page on [pageHost]. */
-	fun pageFlags(pageHost: String): Int {
-		if (pageExceptions.isEmpty() && pageExceptionsOther.isEmpty()) return 0
+	/** What is the same for every request of a page, worked out once: a page makes hundreds of them. */
+	private class Page(
+		val asked: String?,
+		val allowed: Boolean,
+		/** [fallbackBlock] and [fallbackAllow] without the rules for other sites. */
+		val block: List<NetRule>,
+		val allow: List<NetRule>,
+	) {
+		val host: String? = asked?.lowercase()
+		val site: String? = host?.let { registrable(it) }
+	}
+
+	@Volatile
+	private var lastPage: Page? = null
+
+	private fun pageFor(pageHost: String?): Page {
+		lastPage?.let { if (it.asked == pageHost) return it }
+		val h = pageHost?.lowercase()
+		return Page(
+			pageHost,
+			pageHost != null && pageFlags(pageHost) and F_DOCUMENT != 0,
+			fallbackBlock.filter { it.opts.appliesOn(h) },
+			fallbackAllow.filter { it.opts.appliesOn(h) },
+		).also { lastPage = it }
+	}
+
+	/**
+	 * F_DOCUMENT / F_ELEMHIDE / F_GENERICHIDE exceptions that apply to the page on [pageHost]. [path] is the rest of
+	 * its address, for exceptions like "@@||bing.com/search?$generichide".
+	 */
+	fun pageFlags(pageHost: String, path: String = "/"): Int {
+		if (pageExceptions.size == 0 && pageExceptionsOther.isEmpty()) return 0
 		val ph = pageHost.lowercase()
-		val ctx = Ctx("https://$ph/", ph, ph, T_DOCUMENT, false)
+		val ctx = Ctx("https://$ph${path.lowercase()}", ph, Page(ph, false, emptyList(), emptyList()), T_DOCUMENT)
 		var flags = 0
-		forEachHostSuffix(ph) { s -> pageExceptions[s]?.forEach { r -> if (r.matches(ctx, docCheck = true)) flags = flags or r.opts.flags } }
+		pageExceptions.forHost(ph) { r -> if (r.matches(ctx, docCheck = true)) flags = flags or r.opts.flags }
 		for (r in pageExceptionsOther) if (r.matches(ctx, docCheck = true)) flags = flags or r.opts.flags
 		return flags
 	}
@@ -390,31 +468,17 @@ class FilterEngine {
 		return false
 	}
 
-	private fun findBlock(ctx: Ctx): NetRule? {
-		forEachHostSuffix(ctx.host) { s ->
-			hostBlock[s]?.forEach { r -> if (r.matches(ctx)) return r }
-		}
-		var found: NetRule? = null
-		forEachToken(ctx.url) { tok ->
-			tokenBlock[tok]?.forEach { r -> if (r.matches(ctx)) { found = r; return@forEachToken false } }
-			true
-		}
-		if (found != null) return found
-		for (r in fallbackBlock) if (r.matches(ctx)) return r
+	private fun findBlock(ctx: Ctx, importantOnly: Boolean = false): NetRule? {
+		hostBlock.forHost(ctx.host) { r -> if ((!importantOnly || r.opts.important) && r.matches(ctx)) return r }
+		tokenBlock.forWords(ctx.url) { r -> if ((!importantOnly || r.opts.important) && r.matches(ctx)) return r }
+		for (r in ctx.page.block) if ((!importantOnly || r.opts.important) && r.matches(ctx)) return r
 		return null
 	}
 
 	private fun findAllow(ctx: Ctx): NetRule? {
-		forEachHostSuffix(ctx.host) { s ->
-			hostAllow[s]?.forEach { r -> if (r.matches(ctx)) return r }
-		}
-		var found: NetRule? = null
-		forEachToken(ctx.url) { tok ->
-			tokenAllow[tok]?.forEach { r -> if (r.matches(ctx)) { found = r; return@forEachToken false } }
-			true
-		}
-		if (found != null) return found
-		for (r in fallbackAllow) if (r.matches(ctx)) return r
+		hostAllow.forHost(ctx.host) { r -> if (r.matches(ctx)) return r }
+		tokenAllow.forWords(ctx.url) { r -> if (r.matches(ctx)) return r }
+		for (r in ctx.page.allow) if (r.matches(ctx)) return r
 		return null
 	}
 
@@ -423,9 +487,9 @@ class FilterEngine {
 	 * What to hide on [host] before the page shows: site-specific selectors, the generic ones
 	 * that aren't keyed by a class or id, and the selectors to leave alone.
 	 */
-	fun cosmetic(host: String): Cosmetic {
+	fun cosmetic(host: String, path: String = "/"): Cosmetic {
 		val h = host.lowercase()
-		val flags = pageFlags(h)
+		val flags = pageFlags(h, path)
 		val elemHide = flags and (F_ELEMHIDE or F_DOCUMENT) != 0
 		val genericHide = flags and F_GENERICHIDE != 0
 		if (elemHide) return Cosmetic(emptyList(), emptyList(), generic = false)
@@ -462,7 +526,10 @@ class FilterEngine {
 	fun genericKeyCount(): Int = genericKeyed.size
 
 	// ── Helpers ────────────────────────────────────────────────────────────────────────────────
-	private inner class Ctx(val url: String, val host: String, val pageHost: String?, val type: Int, val thirdParty: Boolean?)
+	private class Ctx(val url: String, val host: String, val page: Page, val type: Int) {
+		/** Null when the page isn't known. Worked out only when a rule asks. */
+		val thirdParty: Boolean? by lazy(LazyThreadSafetyMode.NONE) { page.site?.let { it != registrable(host) } }
+	}
 
 	private fun NetRule.matches(ctx: Ctx, docCheck: Boolean = false): Boolean {
 		val o = opts
@@ -472,7 +539,15 @@ class FilterEngine {
 				if (o.flags != 0) return false // $elemhide, $generichide… are not about requests
 				DEFAULT_TYPES
 			} else o.typeMask
-			if (mask and ctx.type == 0) {
+			// A request of unknown type is nearly always a script or data: a rule for pings only ("*$ping,domain=…")
+			// must not stop those. Exceptions stay generous.
+			// A pop-up is a page too: "||site^$document" stops it as well.
+			val type = when {
+				ctx.type == T_UNKNOWN && !exception -> T_SCRIPT or T_XHR
+				ctx.type == T_POPUP && !exception -> T_POPUP or T_DOCUMENT
+				else -> ctx.type
+			}
+			if (mask and type == 0) {
 				// "||ads.example^" alone also keeps you from opening ads.example (as uBlock does);
 				// the blocked page lets you go on anyway.
 				val strict = ctx.type and (T_DOCUMENT or T_POPUP) != 0 && host != null && pattern == null &&
@@ -485,18 +560,12 @@ class FilterEngine {
 			if (o.party == PARTY_THIRD && !tp) return false
 			if (o.party == PARTY_FIRST && tp) return false
 		}
-		if (o.includeDomains != null || o.excludeDomains != null) {
-			val ph = ctx.pageHost ?: return false
-			o.excludeDomains?.forEach { if (hostMatches(ph, it)) return false }
-			val inc = o.includeDomains
-			if (inc != null && inc.none { hostMatches(ph, it) }) return false
-		}
-		if (host != null) {
-			if (!hostMatches(ctx.host, host)) return false
-			if (pattern == null) return true
-		}
-		val re = regex() ?: return pattern == ""
-		return re.containsMatchIn(ctx.url)
+		// Quick to see for a plain pattern, so before the list of sites (some rules name hundreds).
+		if (pattern != null && !isRegex && !patternFits(ctx.url, pattern)) return false
+		if (!o.appliesOn(ctx.page.host)) return false
+		// (Rules with a host were found by that host: it fits.)
+		if (!isRegex) return true
+		return regex()?.containsMatchIn(ctx.url) ?: false
 	}
 
 	private inline fun forEachHostSuffix(host: String, fn: (String) -> Unit) {
@@ -517,25 +586,6 @@ class FilterEngine {
 		if (dot > 0) fn(site.substring(0, dot))
 		val prefix = host.removeSuffix(site).trimEnd('.')
 		if (prefix.isNotEmpty() && dot > 0) fn(prefix + "." + site.substring(0, dot))
-	}
-
-	private inline fun forEachToken(url: String, fn: (String) -> Boolean) {
-		var i = 0
-		val n = url.length
-		var seen: HashSet<String>? = null
-		while (i < n) {
-			if (!isTokenChar(url[i])) {
-				i++
-				continue
-			}
-			val s = i
-			while (i < n && isTokenChar(url[i])) i++
-			if (i - s < 2) continue
-			val tok = url.substring(s, i)
-			if (seen == null) seen = HashSet()
-			if (!seen.add(tok)) continue
-			if (!fn(tok)) return
-		}
 	}
 
 	companion object {
@@ -569,13 +619,17 @@ class FilterEngine {
 
 		private val DOMAIN = Regex("^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)+$")
 		private val PLAIN_DOMAIN = Regex("^[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?(\\.[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?)+$")
-		private val HOST_CHARS = Regex("^[a-z0-9._-]+$")
-		private val BAD_TOKENS = hashSetOf(
-			"com", "http", "https", "www", "net", "org", "js", "html", "htm", "php", "img", "images", "image",
-			"static", "cdn", "api", "min", "css", "json", "jpg", "png", "gif", "io", "co", "uk", "de", "se",
+		/** In nearly every address: no use for finding a rule. */
+		private val BAD_TOKENS = hashSetOf("com", "http", "https", "www", "net", "org")
+
+		/** In many addresses: only when a pattern has nothing better. */
+		private val COMMON_TOKENS = hashSetOf(
+			"js", "html", "htm", "php", "img", "images", "image", "static", "cdn", "api", "min", "css", "json",
+			"jpg", "png", "gif", "io", "co", "uk", "de", "se",
 		)
 
-		private val PLAIN_HOST_RULE = NetRule("hosts", null, null, false, false, false, Options())
+		private val NO_OPTIONS = Options("")
+		private val PLAIN_HOST_RULE = NetRule("hosts", null, null, false, false, NO_OPTIONS)
 
 		/** Selectors that need uBlock's own (procedural) engine: not plain CSS. */
 		private val PROCEDURAL = listOf(
@@ -588,7 +642,7 @@ class FilterEngine {
 		fun selectorSupported(s: String): Boolean {
 			if (s.length > 1500) return false
 			if (s.startsWith("+js") || s.startsWith("^")) return false
-			for (p in PROCEDURAL) if (s.contains(p)) return false
+			if (s.contains(':') || s.contains("+js(")) for (p in PROCEDURAL) if (s.contains(p)) return false
 			if (s.contains('{') || s.contains('}')) return false
 			return true
 		}
@@ -609,6 +663,8 @@ class FilterEngine {
 
 		fun isTokenChar(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9' || c == '%' || c in 'A'..'Z'
 
+		private fun isHostChar(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9' || c == '.' || c == '-' || c == '_'
+
 		fun hostMatches(host: String, domain: String): Boolean =
 			host == domain || host.length > domain.length && host.endsWith(domain) && host[host.length - domain.length - 1] == '.'
 
@@ -625,10 +681,10 @@ class FilterEngine {
 		fun registrable(host: String): String {
 			if (host.isEmpty() || host[0].isDigit() && host.all { it.isDigit() || it == '.' }) return host
 			if (host.contains(':')) return host // IPv6
-			val parts = host.split('.')
-			if (parts.size <= 2) return host
-			val last2 = parts[parts.size - 2] + "." + parts[parts.size - 1]
-			return if (last2 in MULTI_SUFFIXES) parts.takeLast(3).joinToString(".") else last2
+			val dot = host.lastIndexOf('.', host.lastIndexOf('.') - 1)
+			if (dot < 0) return host
+			val last2 = host.substring(dot + 1)
+			return if (last2 in MULTI_SUFFIXES) host.substring(host.lastIndexOf('.', dot - 1) + 1) else last2
 		}
 
 		fun sameSite(a: String, b: String): Boolean = registrable(a) == registrable(b.lowercase())
@@ -671,31 +727,37 @@ class Cosmetic(val hide: List<String>, val unhide: List<String>, val generic: Bo
 
 /** One network filter. */
 class NetRule(
-	val text: String,
+	/** The rule as the list has it, when it can't be put together from the parts below. */
+	private val ownText: String?,
 	/** "example.com" for "||example.com…" rules, else null. */
 	val host: String?,
-	/** The pattern (lower case) for the regex; null for pure host rules, "" for "applies to all". */
+	/** The pattern (lower case) or the regex; null for pure host rules, "" for "applies to all". */
 	val pattern: String?,
 	val isRegex: Boolean,
-	val startAnchor: Boolean,
 	val exception: Boolean,
 	val opts: Options,
 ) {
+	val text: String get() = ownText ?: textOf(pattern ?: "||$host^", opts, exception)
+
+	/** For rules without a host: a word that a fitting address must contain. */
+	var token: String? = null
+
+	/** The next rule with the same host or token (see [RuleTable]). */
+	var next: NetRule? = null
+
 	@Volatile
 	private var compiled: Regex? = null
 
 	@Volatile
 	private var failed = false
 
+	/** For "/regex/" rules. Made when first needed: most never are. */
 	fun regex(): Regex? {
 		if (failed) return null
 		compiled?.let { return it }
-		val p = pattern ?: return null
-		if (p.isEmpty()) return null
 		return try {
-			val r = if (isRegex) Regex(p, RegexOption.IGNORE_CASE) else Regex(toRegex(p, host != null))
-			compiled = r
-			r
+			// Regexes are written for uBlock's JavaScript engine; Java's is close enough for the simple ones.
+			Regex(pattern ?: return null, RegexOption.IGNORE_CASE).also { compiled = it }
 		} catch (e: Exception) {
 			failed = true
 			null
@@ -703,43 +765,194 @@ class NetRule(
 	}
 
 	companion object {
-		private const val SEPARATOR = "(?:[^\\w.%-]|$)"
+		fun textOf(pattern: String, opts: Options, exception: Boolean): String =
+			(if (exception) "@@" else "") + pattern + (if (opts.text.isEmpty()) "" else "$" + opts.text)
+	}
+}
 
-		/** An Adblock Plus pattern as a Java regex. */
-		fun toRegex(pattern: String, hostAnchored: Boolean): String {
-			val sb = StringBuilder()
-			var p = pattern
-			if (hostAnchored && p.startsWith("||")) {
-				sb.append("^[a-z][a-z0-9+.-]*:(?://)?(?:[^/?#]*\\.)?")
-				p = p.substring(2)
-			} else if (p.startsWith("||")) {
-				sb.append("^[a-z][a-z0-9+.-]*:(?://)?(?:[^/?#]*\\.)?")
-				p = p.substring(2)
-			} else if (p.startsWith("|")) {
-				sb.append('^')
-				p = p.substring(1)
+/**
+ * Rules by host or token. A hash table of its own: with 100,000 hosts, a HashMap with a list for each takes several
+ * times the memory, and it needs a new string for every part of an address that is looked up.
+ */
+class RuleTable {
+	/** The first rule for each key; rules with the same key follow through [NetRule.next], in the lists' order. */
+	private var slots = arrayOfNulls<NetRule>(64)
+
+	/** How many keys there are. */
+	var size = 0
+		private set
+
+	private fun key(r: NetRule): String = r.host ?: r.token ?: ""
+
+	/** Where to begin looking. Names that are alike have hash codes next to each other: the multiplication spreads them out. */
+	private fun slot(hash: Int, mask: Int): Int = (hash * -0x61c88647).let { it xor (it ushr 16) } and mask
+
+	fun add(rule: NetRule) {
+		val key = key(rule)
+		val first = find(key, 0, key.length, key.hashCode())
+		if (first == null) {
+			if ((size + 1) * 4 > slots.size * 3) grow()
+			put(rule)
+			size++
+			return
+		}
+		var last: NetRule = first
+		while (true) {
+			// The same host with the same options, from another list: once is enough.
+			if (rule.pattern == null && last.pattern == null && last.opts === rule.opts && rule.host != null) return
+			last = last.next ?: break
+		}
+		last.next = rule
+	}
+
+	private fun put(rule: NetRule) {
+		val mask = slots.size - 1
+		var i = slot(key(rule).hashCode(), mask)
+		while (slots[i] != null) i = (i + 1) and mask
+		slots[i] = rule
+	}
+
+	private fun grow() {
+		val old = slots
+		slots = arrayOfNulls(old.size * 2)
+		for (r in old) if (r != null) put(r)
+	}
+
+	/** The first rule whose key is text[from, to); [hash] is what String.hashCode gives for that part. */
+	fun find(text: String, from: Int, to: Int, hash: Int): NetRule? {
+		val mask = slots.size - 1
+		var i = slot(hash, mask)
+		while (true) {
+			val r = slots[i] ?: return null
+			val k = key(r)
+			if (k.length == to - from && text.startsWith(k, from)) return r
+			i = (i + 1) and mask
+		}
+	}
+
+	/** Calls [fn] with the rules for "a.b.com", then those for "b.com" and "com". */
+	inline fun forHost(host: String, fn: (NetRule) -> Unit) {
+		if (size == 0) return
+		var from = 0
+		while (true) {
+			var hash = 0
+			for (i in from until host.length) hash = 31 * hash + host[i].code
+			var r = find(host, from, host.length, hash)
+			while (r != null) {
+				fn(r)
+				r = r.next
 			}
-			var end = false
-			if (p.endsWith("|") && !p.endsWith("\\|")) {
-				end = true
-				p = p.substring(0, p.length - 1)
+			from = host.indexOf('.', from) + 1
+			if (from == 0) return
+		}
+	}
+
+	/** Calls [fn] with the rules for each word (letters, digits, "%") of an address. */
+	inline fun forWords(url: String, fn: (NetRule) -> Unit) {
+		if (size == 0) return
+		var i = 0
+		val n = url.length
+		while (i < n) {
+			val from = i
+			var hash = 0
+			while (i < n) {
+				val c = url[i]
+				if (!FilterEngine.isTokenChar(c)) break
+				hash = 31 * hash + c.code
+				i++
 			}
-			for (c in p) {
-				when (c) {
-					'*' -> sb.append(".*")
-					'^' -> sb.append(SEPARATOR)
-					'.', '+', '?', '$', '{', '}', '(', ')', '[', ']', '\\', '|', '/' -> sb.append('\\').append(c)
-					else -> sb.append(c)
+			if (i - from >= 2) {
+				var r = find(url, from, i, hash)
+				while (r != null) {
+					fn(r)
+					r = r.next
 				}
 			}
-			if (end) sb.append('$')
-			return sb.toString()
+			i++
 		}
 	}
 }
 
+/** Anything but a letter, digit, "_", ".", "%" or "-": what "^" stands for in a pattern. */
+private fun isSeparator(c: Char): Boolean =
+	!(c in 'a'..'z' || c in '0'..'9' || c in 'A'..'Z' || c == '_' || c == '.' || c == '%' || c == '-')
+
+/**
+ * Does an Adblock Plus pattern (lower case, like [url]) fit an address? "*" is anything, "^" a separator or the end,
+ * "|" the start or the end, "||" the start of the host name or of a part of it. By hand rather than as a regex: a
+ * regex for each of 15,000 patterns takes much memory, and trying one is slow on a TV.
+ */
+fun patternFits(url: String, pattern: String): Boolean {
+	var from = 0
+	var to = pattern.length
+	val hostStart = pattern.startsWith("||")
+	val start = !hostStart && pattern.startsWith("|")
+	if (hostStart) from = 2 else if (start) from = 1
+	val end = to > from && pattern[to - 1] == '|' && !(to - 2 >= from && pattern[to - 2] == '\\')
+	if (end) to--
+	if (start) return fitsAt(url, 0, pattern, from, to, end, anywhere = false)
+	if (!hostStart) return fitsAt(url, 0, pattern, from, to, end, anywhere = true)
+	var i = url.indexOf(':') + 1
+	if (i < 2) return false
+	if (fitsAt(url, i, pattern, from, to, end, anywhere = false)) return true
+	if (url.startsWith("//", i)) {
+		i += 2
+		if (fitsAt(url, i, pattern, from, to, end, anywhere = false)) return true
+	}
+	while (i < url.length) {
+		val c = url[i++]
+		if (c == '/' || c == '?' || c == '#') return false
+		if (c == '.' && fitsAt(url, i, pattern, from, to, end, anywhere = false)) return true
+	}
+	return false
+}
+
+/** Fits pattern[from, to) to the address at [at] ([anywhere]: there or later); [end]: up to the address's end. */
+private fun fitsAt(url: String, at: Int, pattern: String, from: Int, to: Int, end: Boolean, anywhere: Boolean): Boolean {
+	val n = url.length
+	var i = at
+	var j = from
+	// Where to go on after the last "*" when the rest doesn't fit: the "*" takes one more character.
+	var star = if (anywhere) from else -1
+	var starAt = at
+	while (true) {
+		if (j == to) {
+			if (!end || i == n) return true
+		} else {
+			val c = pattern[j]
+			if (c == '*') {
+				star = ++j
+				starAt = i
+				continue
+			}
+			if (i < n) {
+				if (if (c == '^') isSeparator(url[i]) else url[i] == c) {
+					i++
+					j++
+					continue
+				}
+			} else if (c == '^') {
+				j++
+				continue
+			}
+		}
+		if (star < 0 || starAt >= n) return false
+		starAt++
+		// Straight to the next place where the part after the "*" can begin.
+		if (star < to && pattern[star] != '^' && pattern[star] != '*') {
+			starAt = url.indexOf(pattern[star], starAt)
+			if (starAt < 0) return false
+		}
+		i = starAt
+		j = star
+	}
+}
+
 /** A filter's "$…" options. */
-class Options {
+class Options(
+	/** As the list has them (for showing the rule), "" for none. */
+	val text: String,
+) {
 	var typeMask = 0
 	private var notTypes = 0
 	var party = 0
@@ -750,7 +963,7 @@ class Options {
 	var flags = 0
 
 	/** False when the rule uses an option Loltab can't honour (the rule is then skipped). */
-	fun parse(text: String, exception: Boolean): Boolean {
+	fun parse(text: String, exception: Boolean, names: HashMap<String, String>): Boolean {
 		for (raw in text.split(',')) {
 			val o = raw.trim()
 			if (o.isEmpty()) continue
@@ -770,7 +983,8 @@ class Options {
 						val dd = d.trim().lowercase()
 						if (dd.isEmpty()) continue
 						if (dd.contains('*') || dd.startsWith('/')) return false
-						if (dd.startsWith('~')) exc.add(dd.substring(1)) else inc.add(dd)
+						// The same sites come back in many rules: each name is kept once.
+						if (dd.startsWith('~')) dd.substring(1).let { exc.add(names.getOrPut(it) { it }) } else inc.add(names.getOrPut(dd) { dd })
 					}
 					if (inc.isNotEmpty()) includeDomains = inc.toTypedArray()
 					if (exc.isNotEmpty()) excludeDomains = exc.toTypedArray()
@@ -795,6 +1009,14 @@ class Options {
 			if (typeMask == 0) return false
 		}
 		return true
+	}
+
+	/** False when "domain=…" keeps the rule off this page (or the page isn't known). */
+	fun appliesOn(pageHost: String?): Boolean {
+		if (includeDomains == null && excludeDomains == null) return true
+		val ph = pageHost ?: return false
+		excludeDomains?.forEach { if (FilterEngine.hostMatches(ph, it)) return false }
+		return includeDomains?.any { FilterEngine.hostMatches(ph, it) } ?: true
 	}
 
 	companion object {

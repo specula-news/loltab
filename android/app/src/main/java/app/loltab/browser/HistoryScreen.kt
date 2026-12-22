@@ -7,6 +7,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +26,7 @@ class HistoryScreen(private val activity: MainActivity, private val ui: Ui) : Li
 	private val list = LinearLayout(activity)
 	private val search = EditText(activity)
 	private var limit = PAGE
+	private val refill = Runnable { fill() }
 
 	init {
 		orientation = VERTICAL
@@ -62,7 +64,9 @@ class HistoryScreen(private val activity: MainActivity, private val ui: Ui) : Li
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 			override fun afterTextChanged(s: Editable?) {
 				limit = PAGE
-				fill()
+				// a moment after the last letter: a hundred rows for each one made typing slow
+				removeCallbacks(refill)
+				postDelayed(refill, 250)
 			}
 		})
 		addView(search, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
@@ -75,13 +79,19 @@ class HistoryScreen(private val activity: MainActivity, private val ui: Ui) : Li
 		fill()
 	}
 
-	fun focusFirst(): Boolean {
-		for (i in 0 until list.childCount) {
+	fun focusFirst(): Boolean = focusFrom(0) || search.requestFocus()
+
+	/** The first row at place [at] in the list or after it. */
+	private fun focusFrom(at: Int): Boolean {
+		for (i in at until list.childCount) {
 			val v = list.getChildAt(i)
 			if (v.isFocusable) return v.requestFocus()
 		}
-		return search.requestFocus()
+		return false
 	}
+
+	/** The arrows stay on this screen (they went on to the toolbar behind it). */
+	override fun focusSearch(focused: View?, direction: Int): View? = FocusFinder.getInstance().findNextFocus(this, focused, direction)
 
 	private fun fill() {
 		list.removeAllViews()
@@ -109,7 +119,10 @@ class HistoryScreen(private val activity: MainActivity, private val ui: Ui) : Li
 		if (items.length() > limit) {
 			val more = ui.secondaryButton("Show more") {
 				limit += PAGE
+				val at = list.childCount - 1
 				fill()
+				// on to the first of the new rows (the button that had the selection is gone)
+				if (!focusFrom(at)) focusFirst()
 			}
 			list.addView(more, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
 		}
@@ -167,6 +180,9 @@ class HistoryScreen(private val activity: MainActivity, private val ui: Ui) : Li
 				},
 				"Remove from history" to {
 					Store.removeHistory(url)
+					// the selection moves to the row below (or above) before this one goes
+					val at = list.indexOfChild(r)
+					if (!focusFrom(at + 1)) (at - 1 downTo 0).firstOrNull { list.getChildAt(it).isFocusable }?.let { list.getChildAt(it).requestFocus() } ?: search.requestFocus()
 					list.removeView(r)
 				},
 			))

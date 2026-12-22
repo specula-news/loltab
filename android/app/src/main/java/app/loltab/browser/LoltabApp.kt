@@ -18,9 +18,6 @@ class LoltabApp : Application() {
 		Store.init(this)
 		Reports.init(this)
 		LiSync.init(this, prefs)
-		Blocker.start(this, prefs)
-		// Service workers fetch on their own; their requests go through the blocker too.
-		ServiceWorkers.install()
 		val previous = Thread.getDefaultUncaughtExceptionHandler()
 		Thread.setDefaultUncaughtExceptionHandler { thread, error ->
 			try {
@@ -37,6 +34,33 @@ class LoltabApp : Application() {
 
 		lateinit var prefs: Prefs
 			private set
+
+		private var browsing = false
+
+		/** The ad blocker, when the first window opens (not when another app only asked for a sync of the settings). */
+		fun startBrowsing(context: Context) {
+			if (browsing) return
+			browsing = true
+			Blocker.start(context, prefs)
+			// Service workers fetch on their own; their requests go through the blocker too.
+			ServiceWorkers.install()
+		}
+
+		private val cookieSaver = java.util.concurrent.Executors.newSingleThreadExecutor()
+		private val cookiesWaiting = java.util.concurrent.atomic.AtomicBoolean()
+
+		/** Cookies to the disk after a page has loaded, off the main thread (it waits for the disk). */
+		fun saveCookies() {
+			if (!cookiesWaiting.compareAndSet(false, true)) return
+			cookieSaver.execute {
+				cookiesWaiting.set(false)
+				try {
+					android.webkit.CookieManager.getInstance().flush()
+				} catch (e: Exception) {
+					// the WebView is being updated: the next page saves them
+				}
+			}
+		}
 
 		/** Version, device and stack trace, short enough to read on a TV. */
 		fun describe(error: Throwable): String {

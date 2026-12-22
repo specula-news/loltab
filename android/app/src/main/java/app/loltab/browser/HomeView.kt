@@ -1,7 +1,6 @@
 package app.loltab.browser
 
 import android.content.res.ColorStateList
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -196,15 +195,12 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		recent.removeAllViews()
 		val screenDp = resources.configuration.screenWidthDp / ui.scale
 		val cols = max(2, ((screenDp - 72) / 150).toInt())
-		val hist = Store.historyJson(null, 400)
 		val seen = HashSet<String>()
 		val items = ArrayList<Pair<String, String>>()
-		for (i in 0 until hist.length()) {
-			val h = hist.optJSONObject(i) ?: continue
-			val url = h.optString("url")
+		for ((title, url) in Store.recent(400)) {
 			val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: continue
 			if (host.isEmpty() || !seen.add(host)) continue
-			items.add(h.optString("title") to url)
+			items.add(title to url)
 			if (items.size >= cols * 2) break
 		}
 		recentHead.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
@@ -284,22 +280,15 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 
 	/** The site's icon (saved when you visited it), else its first letter on a colour of its own. */
 	private fun iconFor(host: String, name: String): View {
-		val f = Store.iconFile(host)
-		if (host.isNotEmpty() && f.isFile) {
-			val bmp = try {
-				BitmapFactory.decodeFile(f.path)
-			} catch (e: Exception) {
-				null
-			}
-			if (bmp != null) {
-				val i = ImageView(activity)
-				i.setImageBitmap(bmp)
-				i.scaleType = ImageView.ScaleType.FIT_CENTER
-				i.background = ui.rounded(p.surface2, 12f)
-				val pad = ui.dp(6)
-				i.setPadding(pad, pad, pad, pad)
-				return i
-			}
+		val bmp = Store.icon(host)
+		if (bmp != null) {
+			val i = ImageView(activity)
+			i.setImageBitmap(bmp)
+			i.scaleType = ImageView.ScaleType.FIT_CENTER
+			i.background = ui.rounded(p.surface2, 12f)
+			val pad = ui.dp(6)
+			i.setPadding(pad, pad, pad, pad)
+			return i
 		}
 		val letter = ui.text(name.trim().take(1).uppercase().ifEmpty { "?" }, 22f, Color.WHITE, ui.sansBold)
 		letter.gravity = Gravity.CENTER
@@ -354,6 +343,11 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	/** Download progress of an update. */
 	fun onDownload(percent: Int, installing: Boolean) {
 		updateButton.text = if (installing) "Installing…" else "Downloading $percent%"
+	}
+
+	/** The download stopped: the button works again. */
+	fun downloadEnded() {
+		updateButton.text = "Install"
 	}
 
 	override fun onAttachedToWindow() {
