@@ -143,6 +143,12 @@ class MainActivity : ComponentActivity() {
 	private val prefListener: (String) -> Unit = { key -> runOnUiThread { if (!isDestroyed) onPrefChanged(key) } }
 	private val listsListener: () -> Unit = { runOnUiThread { tabs.forEach { it.refreshScripts() } } }
 	private val syncApplied: (String) -> Unit = { message -> if (!isFinishing && !isDestroyed) onSettingsLoaded(message) }
+	private val browsersCame: (String) -> Unit = { message ->
+		if (!isFinishing && !isDestroyed) {
+			marksChanged()
+			if (message.isNotEmpty() && hasWindowFocus()) toast(message)
+		}
+	}
 	private val syncMessage: (String) -> Unit = { if (!isFinishing && !isDestroyed) toast(it) }
 
 	// ── Start ────────────────────────────────────────────────────────────────────────────────
@@ -192,6 +198,7 @@ class MainActivity : ComponentActivity() {
 		// Settings kept on Li'Server: the newer copy (from another TV) at start; a hello to Li'Server a little later.
 		LiSync.onApplied = syncApplied
 		LiSync.onMessage = syncMessage
+		LiSync.onBrowsers = browsersCame
 		Thread { LiSync.startupSync() }.start()
 		main.postDelayed({ Reports.hello() }, 10_000)
 
@@ -211,15 +218,26 @@ class MainActivity : ComponentActivity() {
 		handleIntent(intent)
 	}
 
+	/** Bookmarks changed in Edge or Chrome on your computer: looked for every ten minutes while Loltab is open, and when it opens. */
+	private val lookAtBrowsers = object : Runnable {
+		override fun run() {
+			Thread { LiSync.syncBrowsersQuietly() }.start()
+			main.postDelayed(this, 10 * 60_000L)
+		}
+	}
+
 	override fun onResume() {
 		super.onResume()
 		resumed = true
+		main.removeCallbacks(lookAtBrowsers)
+		main.postDelayed(lookAtBrowsers, 5_000)
 		current?.let { if (!it.onHome) if (it.webViewOrNull == null) reopen(it) else it.webViewOrNull?.onResume() }
 		if (customView != null) enterImmersive()
 	}
 
 	override fun onPause() {
 		resumed = false
+		main.removeCallbacks(lookAtBrowsers)
 		current?.webViewOrNull?.onPause()
 		saveSession()
 		Stats.save()
@@ -234,6 +252,7 @@ class MainActivity : ComponentActivity() {
 		main.removeCallbacks(showNewIcons)
 		if (LiSync.onApplied === syncApplied) LiSync.onApplied = null
 		if (LiSync.onMessage === syncMessage) LiSync.onMessage = null
+		if (LiSync.onBrowsers === browsersCame) LiSync.onBrowsers = null
 		for (t in tabs) t.destroy()
 		tabs.clear()
 		super.onDestroy()
@@ -1062,6 +1081,8 @@ class MainActivity : ComponentActivity() {
 			add(R.drawable.ic_mouse, getString(R.string.pointer), getString(if (cursorActive()) R.string.on else R.string.off)) { toggleCursor() }
 		}
 		box.addView(ui.divider())
+		if (LiSync.signedIn) add(R.drawable.ic_cloud, "Sync", if (LiSync.onServer) LiSync.user else getString(R.string.off)) { showSync() }
+		else add(R.drawable.ic_cloud, "Sign in to sync") { signInToSync() }
 		add(R.drawable.ic_home, getString(R.string.home)) { go(homeUrl()) }
 		add(R.drawable.ic_star, "Bookmarks") { openBookmarks() }
 		add(R.drawable.ic_history, getString(R.string.history)) { openHistory() }
@@ -2078,52 +2099,275 @@ class MainActivity : ComponentActivity() {
 		choices(m.title, items)
 	}
 
+	/** A panel with a QR code and what to do with it. onGone is told when it closes, however that happens. */
+	private inner class QrPanel(title: String, first: String, then: List<String>, note: String, buttons: List<Pair<String, () -> Unit>>, onGone: () -> Unit) {
+		private val picture = ImageView(this@MainActivity)
+		private val address: TextView
+
+		/** Something to compare, large (the code of a sign-in). */
+		val big: TextView
+
+		@Volatile
+		var gone = false
+			private set
+
+		init {
+			val box = dropdown()
+			box.setPadding(ui.dp(26), ui.dp(22), ui.dp(26), ui.dp(20))
+			box.addView(ui.text(title, 23f, palette.text, ui.display))
+			val both = LinearLayout(this@MainActivity)
+			both.gravity = Gravity.CENTER_VERTICAL
+			val frame = FrameLayout(this@MainActivity)
+			frame.background = ui.rounded(Color.WHITE, 14f)
+			frame.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+			frame.addView(picture, FrameLayout.LayoutParams(ui.dp(QR_SIZE), ui.dp(QR_SIZE)))
+			both.addView(frame)
+			val steps = LinearLayout(this@MainActivity)
+			steps.orientation = LinearLayout.VERTICAL
+			fun line(text: String, size: Float, color: Int, bold: Boolean = false): TextView {
+				val t = ui.text(text, size, color, if (bold) ui.sansBold else ui.sans)
+				t.setLineSpacing(0f, 1.2f)
+				steps.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
+				return t
+			}
+			line("1.  $first", 15f, palette.text)
+			address = line("…", 18f, palette.accent, true)
+			var code: TextView? = null
+			then.forEachIndexed { i, t ->
+				line("${i + 2}.  $t", 15f, palette.text)
+				if (i == 0) code = line("", 24f, palette.accent, true).also { it.visibility = View.GONE }
+			}
+			big = code ?: address
+			line(note, 12.5f, palette.text3)
+			both.addView(steps, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(24) })
+			box.addView(both, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
+			box.addView(object : View(this@MainActivity) {
+				override fun onDetachedFromWindow() {
+					super.onDetachedFromWindow()
+					gone = true
+					onGone()
+				}
+			}, LinearLayout.LayoutParams(1, 1))
+			val row = LinearLayout(this@MainActivity)
+			for ((label, action) in buttons) row.addView(ui.secondaryButton(label) {
+				closePanels()
+				action()
+			}, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(10) })
+			val cancel = ui.secondaryButton("Close") { closePanels() }
+			row.addView(cancel)
+			box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+				gravity = Gravity.END
+				topMargin = ui.dp(6)
+			})
+			val scroll = ScrollView(this@MainActivity)
+			scroll.addView(box)
+			openPanel(scroll, centered(min(ui.dp(740), root.width - ui.dp(24))), cancel)
+		}
+
+		/** The page to open (null: [why] not). */
+		fun show(link: String?, why: String = "") {
+			if (gone) return
+			if (link == null) address.text = why else {
+				address.text = link.substringAfter("://").substringBefore("?c=")
+				picture.setImageBitmap(qrCode(link, ui.dp(QR_SIZE)))
+			}
+		}
+	}
+
+	// ── Sign in to sync ──────────────────────────────────────────────────────────────────────
 	/**
-	 * Your bookmarks from Google, Edge or Chrome: the TV shows a QR code to a page of its own on the home network
+	 * The three dots › Sign in to sync: a QR code; you say yes on your phone, and this TV is signed in to your Li'Server with
+	 * nothing typed here. [done] once it is and you chose which settings count.
+	 */
+	fun signInToSync(done: () -> Unit = {}) {
+		background({
+			LiSync.refreshServer()
+			LiSync.base()
+		}, null) { base ->
+			if (base == null) {
+				askText("Your Li’Server’s address", "https://your-server:5000", LiSync.address) { typed ->
+					if (typed.isBlank()) return@askText
+					if (UpdateServer.httpsBase(typed) == null) toast("Use an https address, like https://example.com:5000") else {
+						LiSync.setAddress(typed)
+						signInToSync(done)
+					}
+				}
+				return@background
+			}
+			val p = QrPanel(
+				"Sign in to sync",
+				"Scan the code with your phone, or open this address on any phone or computer:",
+				listOf("Say yes there. It has to show the same code as here:"),
+				"Your settings and bookmarks are then the same on all your TVs, and the bookmarks of Edge and Chrome on your computer come here too.",
+				listOf("Type my password instead" to { signInWithPassword(done) }),
+			) {}
+			Thread { waitForPhone(p, done) }.start()
+		}
+	}
+
+	/** Shows a code, asks every few seconds, and shows a new one when it is too old. (Off the main thread.) */
+	private fun waitForPhone(p: QrPanel, done: () -> Unit) {
+		fun onScreen(what: () -> Unit) = runOnUiThread { if (!p.gone && !isDestroyed) what() }
+		repeat(6) {
+			val pair = try {
+				LiSync.pairStart()
+			} catch (e: Exception) {
+				onScreen { p.show(null, e.message ?: "Li’Server couldn’t be reached") }
+				return
+			}
+			onScreen {
+				p.show(pair.link)
+				p.big.text = pair.code
+				p.big.visibility = View.VISIBLE
+			}
+			while (true) {
+				Thread.sleep(2_500)
+				if (p.gone) return
+				val state = try {
+					LiSync.pairWait(pair)
+				} catch (e: Exception) {
+					"waiting" // the network was away for a moment
+				}
+				when (state) {
+					"ok" -> {
+						runOnUiThread {
+							if (isDestroyed) return@runOnUiThread
+							if (!p.gone) closePanels()
+							toast("Signed in as ${LiSync.user}")
+							chooseCopy(done)
+						}
+						return
+					}
+					"no" -> {
+						onScreen {
+							closePanels()
+							toast("You said no on the phone")
+						}
+						return
+					}
+					"gone" -> break
+				}
+			}
+		}
+		onScreen { closePanels() }
+	}
+
+	/** User name and password typed here, for those who'd rather. */
+	private fun signInWithPassword(done: () -> Unit) {
+		val host = LiSync.base()?.removePrefix("https://") ?: return signInToSync(done)
+		askText("Li’Server user name", "Your user on $host", LiSync.user) { name ->
+			val who = name.trim()
+			if (who.isEmpty()) return@askText
+			askText("Password for $who", "Password (only sent to your Li’Server)", "", password = true) { pass ->
+				if (pass.isEmpty()) return@askText
+				toast("Signing in…")
+				background({ LiSync.signIn(who, pass) }, { e -> toast(e.message ?: "Couldn’t sign in") }) { user ->
+					toast("Signed in as $user")
+					chooseCopy(done)
+				}
+			}
+		}
+	}
+
+	/** Signed in: from now on the settings are kept there. When there are some already (from another TV), you choose which count. */
+	fun chooseCopy(done: () -> Unit) {
+		fun after() {
+			done()
+			background({ LiSync.syncBrowsers(now = true) }, { e -> Reports.log("bookmarks of the browsers: ${e.message}") }) {
+				if (LiSync.onServer && Store.browserNames().isEmpty() && panel == null) computerBookmarks()
+			}
+		}
+		background({ LiSync.fetch() }, { e -> toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->
+			if (remote.settings == null) {
+				background({
+					LiSync.keepOnServer()
+					LiSync.upload()
+				}, null) { after() }
+				return@background
+			}
+			val from = listOf(remote.device, LiSync.formatTime(remote.saved * 1000)).filter { it.isNotBlank() }.joinToString(", ")
+			choices("There are settings and bookmarks of yours already ($from)", listOf(
+				"Use those here" to {
+					background({
+						LiSync.keepOnServer()
+						LiSync.apply(remote)
+					}, null) { after() }
+				},
+				"Keep this TV’s, for all my TVs" to {
+					background({
+						LiSync.keepOnServer()
+						LiSync.upload()
+					}, null) { after() }
+				},
+				"Not now" to { done() },
+			))
+		}
+	}
+
+	/** The three dots › Sync, when signed in. */
+	private fun showSync() {
+		val from = Store.browserNames()
+		choices("Signed in as ${LiSync.user}" + (if (from.isEmpty()) "" else "\nBookmarks from ${from.joinToString(" and ")}"), listOf(
+			(if (LiSync.onServer) "Sync now" else "Turn sync on") to {
+				if (!LiSync.onServer) chooseCopy {} else background({
+					val what = LiSync.smartSync()
+					LiSync.syncBrowsers(now = true)
+					what
+				}, { e -> toast(e.message ?: "Li’Server couldn’t be reached") }) { what -> if (!what.startsWith("Loaded")) toast(if (what == "Saved") "Synced" else what) }
+			},
+			"Bookmarks from my computer" to { computerBookmarks() },
+			"All sync settings" to { openSettings("liserver") },
+			"Sign out" to {
+				confirm("Sign out?", "Your settings and bookmarks stay on this TV; they are no longer synced.", "Sign out") {
+					background({ LiSync.signOut() }, null) { toast("Signed out") }
+				}
+			},
+		))
+	}
+
+	/**
+	 * The bookmarks of Edge or Chrome: a page on your Li'Server gives them the add-on that sends them. While this shows it
+	 * looks for them, and closes when they come.
+	 */
+	fun computerBookmarks() {
+		if (!LiSync.onServer) return if (LiSync.signedIn) chooseCopy {} else signInToSync()
+		val names = Store.browserNames()
+		val p = QrPanel(
+			"Bookmarks from your computer",
+			"Open this address in Edge or Chrome on your computer:",
+			listOf("It gives that browser a small add-on. Follow the steps there.", "Your bookmarks show up here, and later changes follow by themselves."),
+			if (names.isEmpty()) "Bookmarks that Edge or Chrome keeps in your Microsoft or Google account are in there too." else "Now from: ${names.joinToString(", ")}.",
+			listOf("From a file instead" to { importBookmarks() }),
+		) {}
+		p.show(LiSync.base()?.plus("/bookmarks"), "Your Li’Server isn’t known")
+		Thread {
+			while (!p.gone) {
+				Thread.sleep(4_000)
+				if (p.gone) return@Thread
+				val new = try {
+					LiSync.syncBrowsers(now = true)
+				} catch (e: Exception) {
+					if (e.message?.contains("update first") == true) runOnUiThread { p.show(null, e.message.orEmpty()) }
+					emptyList()
+				}
+				if (new.isNotEmpty()) runOnUiThread { if (!p.gone) closePanels() }
+			}
+		}.start()
+	}
+
+	/**
+	 * Your bookmarks from a file, without Li'Server: the TV shows a QR code to a page of its own on the home network
 	 * ([PhonePage]); the file chosen there comes here. The page is open as long as this shows.
 	 */
 	fun importBookmarks() {
-		val box = dropdown()
-		box.setPadding(ui.dp(26), ui.dp(22), ui.dp(26), ui.dp(20))
-		box.addView(ui.text("Bookmarks from Google, Edge or Chrome", 23f, palette.text, ui.display))
-		val both = LinearLayout(this)
-		both.gravity = Gravity.CENTER_VERTICAL
-		val frame = FrameLayout(this)
-		frame.background = ui.rounded(Color.WHITE, 14f)
-		frame.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-		val code = ImageView(this)
-		frame.addView(code, FrameLayout.LayoutParams(ui.dp(QR_SIZE), ui.dp(QR_SIZE)))
-		both.addView(frame)
-		val steps = LinearLayout(this)
-		steps.orientation = LinearLayout.VERTICAL
-		fun line(text: String, size: Float, color: Int, bold: Boolean = false): TextView {
-			val t = ui.text(text, size, color, if (bold) ui.sansBold else ui.sans)
-			t.setLineSpacing(0f, 1.2f)
-			steps.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
-			return t
-		}
-		line("1.  Scan the code with your phone, or type this address in the browser on your computer:", 15f, palette.text)
-		val address = line("…", 19f, palette.accent, true)
-		line("2.  Choose your bookmarks file on that page. It also shows how to get the file from Edge, from Chrome and from your Google account.", 15f, palette.text)
-		line("3.  Your bookmarks show up here.", 15f, palette.text)
-		line("The phone or computer has to be on the same home network as this TV. The page closes when you leave this.", 12.5f, palette.text3)
-		both.addView(steps, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(24) })
-		box.addView(both, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
-
-		var gone = false
 		var phone: PhonePage? = null
-		// Leaving this (Back, Cancel, or the file came) closes the page.
-		box.addView(object : View(this) {
-			override fun onDetachedFromWindow() {
-				super.onDetachedFromWindow()
-				gone = true
-				phone?.stop()
-			}
-		}, LinearLayout.LayoutParams(1, 1))
-		val cancel = ui.secondaryButton("Cancel") { closePanels() }
-		box.addView(cancel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
-		openPanel(box, centered(min(ui.dp(720), root.width - ui.dp(24))), cancel)
-
+		val p = QrPanel(
+			"Bookmarks from a file",
+			"Scan the code with your phone, or type this address in the browser on your computer:",
+			listOf("Choose your bookmarks file on that page. It also shows how to get the file from Edge, from Chrome and from your Google account.", "Your bookmarks show up here."),
+			"The phone or computer has to be on the same home network as this TV. The page closes when you leave this.",
+			emptyList(),
+		) { phone?.stop() }
 		background({
 			val page = PhonePage(cacheDir, assets.open("pages/import.html").bufferedReader().use { it.readText() }) { file ->
 				val found = try {
@@ -2134,7 +2378,7 @@ class MainActivity : ComponentActivity() {
 				if (found == null) "There are no bookmarks in that file. It has to be the HTML file that the browser exports, or the ZIP file from Google."
 				else {
 					runOnUiThread {
-						if (!gone) {
+						if (!p.gone) {
 							closePanels()
 							bookmarksArrived(found)
 						}
@@ -2142,18 +2386,10 @@ class MainActivity : ComponentActivity() {
 					""
 				}
 			}
-			val link = page.start()
-			Triple(page, link, link?.let { qrCode(it, ui.dp(QR_SIZE)) })
-		}, null) { (page, link, picture) ->
+			page to page.start()
+		}, null) { (page, link) ->
 			phone = page
-			when {
-				gone -> page.stop()
-				link == null -> address.text = "This TV is not on a home network"
-				else -> {
-					address.text = link.removePrefix("http://")
-					code.setImageBitmap(picture)
-				}
-			}
+			if (p.gone) page.stop() else p.show(link, "This TV is not on a home network")
 		}
 	}
 

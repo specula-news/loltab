@@ -42,6 +42,12 @@ object Store {
 				defaultFavorites()
 			}
 		)
+		try {
+			follows = followsOf(JSONObject(File(dir, "browsers.json").readText()))
+		} catch (e: Exception) {
+			// no browser yet
+		}
+		for (f in follows.values) marks.reserve(f.links.values.map { it.mark })
 	}
 
 	private fun defaultFavorites(): List<Mark> = listOf(
@@ -220,11 +226,13 @@ object Store {
 		out
 	}
 
-	/** All bookmarks at once (from Li'Server), with their folders. */
-	fun replaceMarks(a: JSONArray) {
+	/** All bookmarks at once (from Li'Server), with their folders, and which is which in your browsers ([browsers]; null: an older Loltab saved them). */
+	fun replaceMarks(a: JSONArray, browsers: JSONObject?) {
 		val items = marksOf(a)
 		synchronized(this) {
 			marks.load(items)
+			if (browsers != null) follows = followsOf(browsers)
+			for (f in follows.values) marks.reserve(f.links.values.map { it.mark })
 			saveMarks()
 		}
 	}
@@ -235,6 +243,80 @@ object Store {
 			marks.takePlain(list)
 			saveMarks()
 		}
+	}
+
+	// ── Your browsers' bookmarks (Li'Server's add-on for Edge and Chrome) ─────────────────────
+	private var follows = LinkedHashMap<String, Follow>()
+
+	/** Names of the browsers whose bookmarks come here. */
+	fun browserNames(): List<String> = synchronized(this) { follows.values.map { it.name } }
+
+	/** "id:version,...": what is here already, so that only newer ones are sent. */
+	fun browsersHave(): String = synchronized(this) { follows.values.joinToString(",") { it.id + ":" + it.saved } }
+
+	/** What Li'Server has of your browsers: their changes into your bookmarks. Returns the browsers that are new here, with how many bookmarks. */
+	fun takeBrowsers(a: JSONArray): List<Pair<String, Int>> {
+		val new = ArrayList<Pair<String, Int>>()
+		var changed = false
+		synchronized(this) {
+			val there = HashSet<String>()
+			for (i in 0 until a.length()) {
+				val b = a.optJSONObject(i) ?: continue
+				val id = b.optString("id")
+				if (id.isEmpty()) continue
+				there.add(id)
+				val bar = b.optJSONArray("bar") ?: continue
+				val f = follows[id] ?: Follow(id, b.optString("name")).also { new.add(it.name to b.optInt("count")) }
+				follows[id] = f
+				f.name = b.optString("name")
+				if (MarkFollower(marks, f, follows.values).take(nodesOf(bar), nodesOf(b.optJSONArray("other") ?: JSONArray()))) changed = true
+				f.saved = b.optLong("saved")
+				changed = true
+			}
+			// Removed on the page: its bookmarks stay, as yours.
+			if (follows.keys.retainAll(there)) changed = true
+			if (changed) saveMarks()
+		}
+		return new
+	}
+
+	private fun nodesOf(a: JSONArray): List<Node> {
+		val out = ArrayList<Node>()
+		for (i in 0 until a.length()) {
+			val o = a.optJSONObject(i) ?: continue
+			val url = o.optString("u")
+			val inside = o.optJSONArray("c")?.let { nodesOf(it) }
+			if (inside == null && url.isEmpty()) continue
+			out.add(Node(o.optString("i"), o.optString("t").ifBlank { Marks.nameOf(url) }, url, inside))
+		}
+		return out
+	}
+
+	/** Which of your bookmarks is which in each browser: goes with them to your other TVs. */
+	fun followsJson(): JSONObject = synchronized(this) {
+		val out = JSONObject()
+		for (f in follows.values) {
+			val links = JSONObject()
+			for ((n, l) in f.links) links.put(n, JSONArray().put(l.mark).put(l.title).put(l.url).put(l.parent).put(l.at))
+			out.put(f.id, JSONObject().put("name", f.name).put("saved", f.saved).put("links", links))
+		}
+		out
+	}
+
+	private fun followsOf(o: JSONObject): LinkedHashMap<String, Follow> {
+		val out = LinkedHashMap<String, Follow>()
+		for (id in o.keys()) {
+			val b = o.optJSONObject(id) ?: continue
+			val links = b.optJSONObject("links") ?: continue
+			val f = Follow(id, b.optString("name"))
+			f.saved = b.optLong("saved")
+			for (n in links.keys()) {
+				val l = links.optJSONArray(n) ?: continue
+				f.links[n] = Follow.Link(l.optString(0), l.optInt(1), l.optInt(2), l.optString(3), l.optInt(4))
+			}
+			out[id] = f
+		}
+		return out
 	}
 
 	/** Bookmarks from a file: with yours, or [instead] of them. Their pictures come along. Returns how many came in. */
@@ -264,7 +346,11 @@ object Store {
 
 	private fun saveMarks() {
 		val text = marksJson().toString()
-		io.execute { writeFile("favorites.json", text) }
+		val browsers = followsJson().toString()
+		io.execute {
+			writeFile("favorites.json", text)
+			writeFile("browsers.json", browsers)
+		}
 		onFavoritesChanged?.invoke()
 	}
 

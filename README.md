@@ -29,7 +29,8 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 - **Loltab's own screens are native**: Home, Settings and History open instantly, before a web page engine is even started; it starts in the background while you choose where to go, and tabs you haven't opened yet don't start one at all.
 - **Bookmarks in one press**: the star in the address bar bookmarks the page you're on (or removes it). Hold the star to change its name, address or folder.
 - **Bookmarks bar** under the address bar, as in Edge and Chrome, with **folders** that drop down. Hold OK on a bookmark (there, on Home or in the list behind the pencil) to rename it, change its address, move it with the arrows, put it in a folder or remove it.
-- **Your bookmarks from Google, Edge or Chrome**: Bookmarks (the pencil) › *From Google or Edge* shows a QR code. Choose the exported file on your phone or computer and it goes straight to the TV over the home network, folders and icons included.
+- **Sign in to sync** (the three dots): scan a QR code and say yes on your phone, and this TV is signed in to your Li'Server. Your settings and bookmarks are then the same on all your TVs, and **the bookmarks of Edge and Chrome** on your computer come too, through a small add-on that Li'Server gives you. What you rename, move or remove in Loltab stays that way.
+- Bookmarks can also come from a file (Settings › Bookmarks & page size): the one a browser exports, or the ZIP file from Google.
 - **Page size in one press**: the magnifier in the toolbar makes the site bigger or smaller at once (◀ ▶), without reloading, and remembers it for that site.
 - Tabs, history, search suggestions from your history and bookmarks, desktop sites, downloads, full-screen video, file uploads.
 - Search with Google, DuckDuckGo, Brave Search, Startpage, Bing or Ecosia.

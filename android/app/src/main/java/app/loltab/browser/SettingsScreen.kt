@@ -341,7 +341,9 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		val n = Store.markCount()
 		action("Your bookmarks", "Move, rename, change the address, folders", if (n == 1) "1 bookmark" else "$n bookmarks") { activity.openBookmarks() }
 		action("Add a bookmark", "Type its address; it shows in the bookmarks bar and on Loltab Home", "Add") { activity.addBookmarkByHand { refresh() } }
-		action("From Google, Edge or Chrome", "Your bookmarks from the browser on your computer or from your Google account, with a QR code", "Get them") { activity.importBookmarks() }
+		val from = Store.browserNames()
+		action("Bookmarks from my computer", if (from.isEmpty()) "Those in Edge or Chrome, kept the same by themselves" else "From ${from.joinToString(" and ")}", if (from.isEmpty()) "Get them" else "Look") { activity.computerBookmarks() }
+		action("Bookmarks from a file", "The file that a browser exports, or the one from Google", "Choose") { activity.importBookmarks() }
 		prefCycle(Prefs.KEY_MARKS_BAR, "Bookmarks bar", "Under the address bar, as in Edge and Chrome (not on a narrow screen)",
 			listOf("all" to "Always", "web" to "Not on Home", "off" to "Off"))
 		header("Page size of your bookmarks")
@@ -468,7 +470,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 				}
 			}
 		} else {
-			action("Account", "Not signed in · your Li’Server user name and password (the same as on its website)", "Sign in") {
+			action("Account", "Not signed in · with your phone and a QR code, or your user name and password", "Sign in") {
 				signIn { refresh() }
 			}
 		}
@@ -487,7 +489,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 				activity.toast("Settings are kept on this TV only")
 				refresh()
 			} else if (!LiSync.signedIn) {
-				signIn { keepOnServer() }
+				signIn()
 			} else {
 				keepOnServer()
 			}
@@ -668,80 +670,13 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		}
 	}
 
-	/** User name, then password; [then] runs once signed in. */
-	private fun signIn(then: (() -> Unit)? = null) {
-		activity.background({
-			LiSync.refreshServer()
-			LiSync.base()
-		}, { }) { b ->
-			if (b == null) {
-				activity.toast("Set your Li’Server’s address first")
-				editAddress()
-				return@background
-			}
-			activity.askText("Li’Server user name", "Your user on ${b.removePrefix("https://")}", LiSync.user) { name ->
-				val who = name.trim()
-				if (who.isEmpty()) return@askText
-				activity.askText("Password for $who", "Password (only sent to your Li’Server)", "", password = true) { pass ->
-					if (pass.isEmpty()) return@askText
-					activity.toast("Signing in…")
-					activity.background({ LiSync.signIn(who, pass) }, { e -> activity.toast(e.message ?: "Couldn’t sign in") }) { user ->
-						activity.toast("Signed in to Li’Server as $user")
-						refresh()
-						then?.invoke()
-					}
-				}
-			}
-		}
+	/** With the phone (or a password), and which settings count; [then] once that is done. */
+	private fun signIn(then: (() -> Unit)? = null) = activity.signInToSync {
+		if (isAttachedToWindow) refresh()
+		then?.invoke()
 	}
 
-	private fun chooseWhere() {
-		val user = LiSync.user
-		activity.choices("Where your settings are kept", listOf(
-			(if (!LiSync.onServer) "✓  " else "") + "On this TV only" to {
-				LiSync.keepLocal()
-				refresh()
-			},
-			(if (LiSync.onServer) "✓  " else "") + (if (LiSync.signedIn) "On Li’Server ($user)" else "On Li’Server (sign in first)") to {
-				if (!LiSync.signedIn) signIn { keepOnServer() } else keepOnServer()
-			},
-		))
-	}
-
-	/** Switching to Li'Server: when it already has settings for you (from another TV), you choose which to keep. */
-	private fun keepOnServer() {
-		activity.background({ LiSync.fetch() }, { e -> activity.toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->
-			if (remote.settings == null) {
-				activity.background({
-					LiSync.keepOnServer()
-					LiSync.upload()
-				}, null) {
-					activity.toast("Your settings are now kept on Li’Server")
-					refresh()
-				}
-				return@background
-			}
-			val from = savedFrom(remote)
-			activity.choices("Li’Server already has settings for ${LiSync.user}" + (if (from.isEmpty()) "" else " (saved from $from)"), listOf(
-				"Use the ones on Li’Server" to {
-					activity.background({
-						LiSync.keepOnServer()
-						LiSync.apply(remote)
-					}, null) { }
-				},
-				"Keep this TV’s and save them there" to {
-					activity.background({
-						LiSync.keepOnServer()
-						LiSync.upload()
-					}, null) {
-						activity.toast("This TV’s settings are saved on Li’Server")
-						refresh()
-					}
-				},
-				"Cancel" to { },
-			))
-		}
-	}
+	private fun keepOnServer() = activity.chooseCopy { if (isAttachedToWindow) refresh() }
 
 	private fun loadFromServer() {
 		activity.background({ LiSync.fetch() }, { e -> activity.toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->

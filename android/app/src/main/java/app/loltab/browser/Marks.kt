@@ -53,6 +53,11 @@ class Marks {
 
 	private fun newId() = "b" + next++
 
+	/** No new bookmark gets one of these ids: they belong to ones that were taken away ([Follow]). */
+	fun reserve(ids: Collection<String>) {
+		for (id in ids) number(id)?.let { if (it >= next) next = it + 1 }
+	}
+
 	private fun number(id: String): Int? = if (id.startsWith("b")) id.substring(1).toIntOrNull() else null
 
 	fun byId(id: String): Mark? = if (id.isEmpty()) null else list.firstOrNull { it.id == id }
@@ -118,6 +123,25 @@ class Marks {
 		val other = near[to]
 		list.remove(m)
 		list.add(list.indexOf(other) + if (to > from) 1 else 0, m)
+		return true
+	}
+
+	/** Right after (or before) [other], when both lie in the same folder. */
+	fun placeBeside(id: String, other: String, after: Boolean) {
+		val m = byId(id) ?: return
+		val o = byId(other) ?: return
+		if (m === o || m.folder != o.folder) return
+		list.remove(m)
+		list.add(list.indexOf(o) + if (after) 1 else 0, m)
+	}
+
+	/** Puts [ids] in this order, in the places that they have now; false = they were already. */
+	fun reorder(ids: List<String>): Boolean {
+		val set = ids.toHashSet()
+		val at = list.indices.filter { list[it].id in set }
+		if (at.size != ids.size || at.map { list[it].id } == ids) return false
+		val byId = list.filter { it.id in set }.associateBy { it.id }
+		for ((n, i) in at.withIndex()) list[i] = byId.getValue(ids[n])
 		return true
 	}
 

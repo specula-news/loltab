@@ -26,6 +26,8 @@ import java.util.concurrent.Executors
  * Li'Server: POST /api/auth/login (cookie li_session + csrf), GET / PUT /api/appsettings/loltab.
  * Sharing (Li'Server 1.3.6): GET / PUT / DELETE /api/appsettings/loltab/share (your shared copy: look and settings only),
  * GET /api/appsettings/loltab/shared (everyone's) and /shared/<id> (one, to try; your own are kept to go back to).
+ * Signing in with a phone (Li'Server 1.5.11): POST /api/pair gives a code to show, POST /api/pair/wait the session once you
+ * said yes. GET /api/bookmarks: the bookmarks of your browsers, sent there by the add-on for Edge and Chrome.
  * Calls that reach the network block: call them off the main thread.
  */
 object LiSync {
@@ -145,6 +147,69 @@ object LiSync {
 			.putString("pass", password)
 			.apply()
 		return name
+	}
+
+	/** Waiting to be signed in with a phone: the code to show, and the page it belongs to. */
+	class Pairing(val id: String, val code: String, val link: String)
+
+	fun pairStart(): Pairing {
+		val a = request("POST", "/api/pair", JSONObject().put("app", APP).put("device", deviceName()), login = true, withSession = false)
+		// (An older Li'Server asks for a sign-in at an address that it doesn't know.)
+		if (a.code == 401 || a.code == 403 || a.code == 404 || a.code == 405) throw IOException("Li’Server needs its update first (1.5.11)")
+		if (a.code != 200) throw IOException(errorText(a, "Li’Server answered HTTP ${a.code}"))
+		val o = JSONObject(a.body)
+		val page = o.optString("page")
+		if (o.optString("id").isEmpty() || !page.startsWith("/pair")) throw IOException("Li’Server answered something unexpected")
+		return Pairing(o.optString("id"), o.optString("code"), base() + page)
+	}
+
+	/** "waiting", "no", "gone" (too old), or "ok": signed in now. */
+	fun pairWait(p: Pairing): String {
+		val a = request("POST", "/api/pair/wait", JSONObject().put("id", p.id), login = true, withSession = false)
+		if (a.code != 200) return "waiting"
+		val o = JSONObject(a.body)
+		val state = o.optString("state")
+		if (state != "ok") return state
+		val cookie = a.cookie ?: throw IOException("Li'Server gave no session")
+		sp.edit().putString("cookie", cookie).putString("csrf", o.optString("csrf"))
+			.putString("user", o.optJSONObject("user")?.optString("username").orEmpty()).remove("pass").apply()
+		return state
+	}
+
+	// ── Your browsers' bookmarks ────────────────────────────────────────────────────────────
+	@Volatile private var browsersAt = 0L
+
+	/** On the main thread after a browser's changes came in; what to say ("" = nothing). */
+	var onBrowsers: ((String) -> Unit)? = null
+
+	/**
+	 * The bookmarks of Edge and Chrome on your computers: what changed there since the last time comes into yours.
+	 * At most every few minutes unless [now]. Returns the browsers that are new here.
+	 */
+	fun syncBrowsers(now: Boolean = false): List<Pair<String, Int>> {
+		if (!::sp.isInitialized || !onServer || trying) return emptyList()
+		val time = System.currentTimeMillis()
+		if (!now && time - browsersAt < 4 * 60_000L) return emptyList()
+		browsersAt = time
+		val a = authed("GET", "/api/bookmarks?have=" + java.net.URLEncoder.encode(Store.browsersHave(), "UTF-8"), null, "Li’Server needs its update first (1.5.11)", maxBytes = 8 * 1024 * 1024)
+		val list = JSONObject(a.body).optJSONArray("browsers") ?: return emptyList()
+		val before = Store.browsersHave()
+		val new = Store.takeBrowsers(list)
+		if (Store.browsersHave() != before) main.post {
+			onBrowsers?.invoke(new.joinToString(" · ") { (name, n) -> (if (n == 1) "1 bookmark" else "$n bookmarks") + " from $name" })
+		}
+		return new
+	}
+
+	/** The same, when nobody waits for it: offline or an older Li'Server is no news. */
+	fun syncBrowsersQuietly() {
+		try {
+			syncBrowsers()
+		} catch (e: NeedSignIn) {
+			tell(e.message ?: "Sign in to Li'Server again")
+		} catch (e: Exception) {
+			Reports.log("bookmarks of the browsers: ${e.message}")
+		}
 	}
 
 	/** Signs out (and ends the session on Li'Server when it can be reached). Settings stay on this TV. */
@@ -300,7 +365,7 @@ object LiSync {
 		applying = true
 		try {
 			LoltabApp.prefs.applyFrom(prefs, LOCAL_ONLY)
-			if (tree != null) Store.replaceMarks(tree)
+			if (tree != null) Store.replaceMarks(tree, s.optJSONObject("bookmarkBrowsers"))
 			else if (marks != null) {
 				// saved by a Loltab without folders
 				val list = ArrayList<Pair<String, String>>()
@@ -345,6 +410,7 @@ object LiSync {
 		} catch (e: Exception) {
 			Reports.log("settings sync at start: ${e.message}")
 		}
+		syncBrowsersQuietly()
 	}
 
 	private val uploadJob = Runnable {
@@ -525,8 +591,9 @@ object LiSync {
 		val out = JSONObject().put("v", 1).put("app", APP).put("prefs", prefs)
 		// (Thousands of bookmarks don't fit in what Li'Server takes: they stay on this TV then, and the settings still travel.)
 		val tree = Store.marksJson()
-		if (tree.toString().length > 380_000) return out
-		out.put("bookmarkTree", tree)
+		val browsers = Store.followsJson()
+		if (tree.toString().length + browsers.toString().length > 360_000) return out
+		out.put("bookmarkTree", tree).put("bookmarkBrowsers", browsers)
 		// Also without folders, for a TV with an older Loltab (left out when there are thousands: Li'Server has a limit).
 		val plain = Store.plainMarksJson()
 		if (plain.length() <= 800) out.put("bookmarks", plain)
@@ -537,25 +604,25 @@ object LiSync {
 	private class Answer(val code: Int, val body: String, val cookie: String?)
 
 	/** A call with your session; signs in again once (with the kept password) when the session has ended. */
-	private fun authed(method: String, path: String, body: JSONObject?, notFound: String? = null): Answer {
-		if (!signedIn) throw NeedSignIn("Sign in to Li'Server first (Settings › Cloud (Li'Server))")
-		var a = request(method, path, body)
+	private fun authed(method: String, path: String, body: JSONObject?, notFound: String? = null, maxBytes: Int = 2 * MAX_BYTES): Answer {
+		if (!signedIn) throw NeedSignIn("Sign in first: the three dots › Sign in to sync")
+		var a = request(method, path, body, maxBytes = maxBytes)
 		if (a.code == 401 || (a.code == 403 && a.body.contains("CSRF"))) {
 			val pass = sp.getString("pass", null)
 			if (pass.isNullOrEmpty()) {
 				sp.edit().remove("cookie").remove("csrf").apply()
-				throw NeedSignIn("Your Li'Server session ended: sign in again in Settings › Cloud (Li'Server)")
+				throw NeedSignIn("Li’Server signed this TV out: the three dots › Sign in to sync")
 			}
 			try {
 				signIn(user, pass)
 			} catch (e: IOException) {
 				sp.edit().remove("cookie").remove("csrf").apply()
-				throw NeedSignIn("Li'Server didn't take your saved sign-in: sign in again in Settings › Cloud (Li'Server)")
+				throw NeedSignIn("Li’Server didn’t take your saved sign-in: the three dots › Sign in to sync")
 			}
-			a = request(method, path, body)
+			a = request(method, path, body, maxBytes = maxBytes)
 		}
 		when {
-			(a.code == 404 || a.code == 405) && notFound != null ->
+			(a.code == 404 || a.code == 405 || (a.code == 403 && a.body.contains("Forbidden"))) && notFound != null ->
 				throw IOException(if (a.body.contains("Not shared")) "That person doesn’t share their settings any more" else notFound)
 			a.code == 404 || a.code == 405 -> throw IOException("This Li'Server can't keep settings yet: Li'Server needs its update")
 			a.code == 403 && a.body.contains("PasswordChange") -> throw IOException("Li'Server wants a new password for $user: change it on Li'Server's website first")
@@ -564,7 +631,7 @@ object LiSync {
 		return a
 	}
 
-	private fun request(method: String, path: String, body: JSONObject?, login: Boolean = false, withSession: Boolean = true): Answer {
+	private fun request(method: String, path: String, body: JSONObject?, login: Boolean = false, withSession: Boolean = true, maxBytes: Int = 2 * MAX_BYTES): Answer {
 		val base = base() ?: throw IOException("No Li'Server address: set it in Settings › Cloud (Li'Server)")
 		val c = URL(base + path).openConnection() as HttpURLConnection
 		c.connectTimeout = 10_000
@@ -595,7 +662,7 @@ object LiSync {
 					val n = input.read(buf)
 					if (n < 0) break
 					total += n
-					if (total > 2 * MAX_BYTES) throw IOException("Li'Server's answer is too big")
+					if (total > maxBytes) throw IOException("Li'Server's answer is too big")
 					out.write(buf, 0, n)
 				}
 				out.toString("UTF-8")
