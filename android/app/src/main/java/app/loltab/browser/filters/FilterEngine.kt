@@ -64,16 +64,17 @@ class FilterEngine {
 	// ── Loading ────────────────────────────────────────────────────────────────────────────────
 	/**
 	 * Adds a whole list. [domainList] = a hosts file or a plain list of domains (then a line like
-	 * "ads.example.com" is a domain; in Adblock Plus lists it would be a URL pattern).
+	 * "ads.example.com" is a domain; in Adblock Plus lists it would be a URL pattern). [hostsOnly]: only the lines
+	 * about a whole site, not those about one file on it (a malware list named 265,000 files on GitHub).
 	 */
-	fun addList(text: String, domainList: Boolean = false) {
+	fun addList(text: String, domainList: Boolean = false, hostsOnly: Boolean = false) {
 		plainDomains = domainList
 		var start = 0
 		val n = text.length
 		while (start < n) {
 			var end = text.indexOf('\n', start)
 			if (end < 0) end = n
-			addLine(text, start, end)
+			if (!hostsOnly || text.indexOf('/', start).let { it < 0 || it >= end }) addLine(text, start, end)
 			start = end + 1
 		}
 		plainDomains = false
@@ -388,6 +389,184 @@ class FilterEngine {
 		names.clear()
 	}
 
+	// ── Ready to use, in a file ────────────────────────────────────────────────────────────────
+	/**
+	 * Everything in one compact file. Reading 120,000 rules out of the lists' text takes a TV many seconds, at every
+	 * start; [load] has them back at once. [key] says which lists it was made of.
+	 */
+	fun save(file: java.io.OutputStream, key: String) {
+		val strings = HashMap<String, Int>()
+		val order = ArrayList<String>()
+		fun id(s: String?): Int = if (s == null) 0 else strings.getOrPut(s) {
+			order.add(s)
+			order.size
+		}
+		val options = LinkedHashMap<Options, Int>()
+		val body = Out()
+		fun rules(list: List<NetRule>) {
+			body.int(list.size)
+			for (r in list) {
+				body.int(id(r.ownText))
+				body.int(id(r.host))
+				body.int(id(r.pattern))
+				body.int(id(r.token))
+				body.int((if (r.isRegex) 1 else 0) or (if (r.exception) 2 else 0))
+				body.int(options.getOrPut(r.opts) { options.size })
+			}
+		}
+		fun map(m: Map<String, List<String>>) {
+			body.int(m.size)
+			for ((k, v) in m) {
+				body.int(id(k))
+				body.int(v.size)
+				for (s in v) body.int(id(s))
+			}
+		}
+		fun set(c: Collection<String>) {
+			body.int(c.size)
+			for (s in c) body.int(id(s))
+		}
+		for (t in arrayOf(hostBlock, hostAllow, tokenBlock, tokenAllow, pageExceptions)) rules(t.all())
+		for (l in arrayOf(fallbackBlock, fallbackAllow, pageExceptionsOther)) rules(l)
+		set(plainHosts)
+		set(genericOther)
+		for (m in arrayOf(genericKeyed, genericExcept, specificHide, specificUnhide, entityHide, entityUnhide)) map(m)
+		val opts = Out()
+		opts.int(options.size)
+		for (o in options.keys) {
+			opts.int(id(o.text))
+			opts.int(o.typeMask)
+			opts.int(o.party)
+			opts.int(o.flags)
+			opts.int(if (o.important) 1 else 0)
+			for (d in arrayOf(o.includeDomains, o.excludeDomains)) {
+				opts.int(if (d == null) 0 else d.size + 1)
+				d?.forEach { opts.int(id(it)) }
+			}
+		}
+		val head = Out()
+		head.int(FILE_MARK)
+		head.text(key)
+		head.int(networkRules)
+		head.int(cosmeticRules)
+		head.int(skippedRules)
+		head.int(order.size)
+		for (s in order) head.text(s)
+		head.writeTo(file)
+		opts.writeTo(file)
+		body.writeTo(file)
+		val end = Out()
+		end.int(FILE_MARK)
+		end.writeTo(file)
+	}
+
+	private fun read(b: In) {
+		networkRules = b.int()
+		cosmeticRules = b.int()
+		skippedRules = b.int()
+		val strings = arrayOfNulls<String>(b.int() + 1)
+		for (i in 1 until strings.size) strings[i] = b.text()
+		fun name(): String = strings[b.int()]!!
+		val options = Array(b.int()) {
+			val o = Options(name())
+			o.typeMask = b.int()
+			o.party = b.int()
+			o.flags = b.int()
+			o.important = b.int() != 0
+			val inc = b.int()
+			if (inc > 0) o.includeDomains = Array(inc - 1) { name() }
+			val exc = b.int()
+			if (exc > 0) o.excludeDomains = Array(exc - 1) { name() }
+			o
+		}
+		fun rule(): NetRule {
+			val own = strings[b.int()]
+			val host = strings[b.int()]
+			val pattern = strings[b.int()]
+			val token = strings[b.int()]
+			val kind = b.int()
+			val r = NetRule(own, host, pattern, kind and 1 != 0, kind and 2 != 0, options[b.int()])
+			r.token = token
+			return r
+		}
+		for (t in arrayOf(hostBlock, hostAllow, tokenBlock, tokenAllow, pageExceptions)) {
+			val n = b.int()
+			t.reserve(n)
+			repeat(n) { t.add(rule()) }
+		}
+		for (l in arrayOf(fallbackBlock, fallbackAllow, pageExceptionsOther)) {
+			val n = b.int()
+			l.ensureCapacity(n)
+			repeat(n) { l.add(rule()) }
+		}
+		repeat(b.int()) { plainHosts.add(name()) }
+		repeat(b.int()) { genericOther.add(name()) }
+		for (m in arrayOf(genericKeyed, genericExcept, specificHide, specificUnhide, entityHide, entityUnhide)) repeat(b.int()) {
+			val k = name()
+			val n = b.int()
+			val l = ArrayList<String>(n)
+			repeat(n) { l.add(name()) }
+			m[k] = l
+		}
+		if (b.int() != FILE_MARK) throw IllegalStateException("the file isn't whole")
+	}
+
+	/** Numbers of one to five bytes, and texts. */
+	private class Out {
+		private var b = ByteArray(1 shl 16)
+		private var n = 0
+
+		private fun room(more: Int) {
+			if (n + more > b.size) b = b.copyOf(maxOf(b.size * 2, n + more))
+		}
+
+		fun int(v: Int) {
+			room(5)
+			var x = v
+			while (x and 0x7f.inv() != 0) {
+				b[n++] = (x and 0x7f or 0x80).toByte()
+				x = x ushr 7
+			}
+			b[n++] = x.toByte()
+		}
+
+		/** Plain letters (nearly all) take one byte each and are quick to read back. */
+		fun text(s: String) {
+			val plain = s.all { it.code < 128 }
+			val t = s.toByteArray(if (plain) Charsets.ISO_8859_1 else Charsets.UTF_8)
+			int(t.size * 2 + if (plain) 0 else 1)
+			room(t.size)
+			t.copyInto(b, n)
+			n += t.size
+		}
+
+		fun writeTo(o: java.io.OutputStream) = o.write(b, 0, n)
+	}
+
+	private class In(private val b: ByteArray) {
+		private var p = 0
+
+		fun int(): Int {
+			var c = b[p++].toInt()
+			if (c >= 0) return c
+			var v = c and 0x7f
+			var shift = 7
+			while (true) {
+				c = b[p++].toInt()
+				v = v or (c and 0x7f shl shift)
+				if (c >= 0) return v
+				shift += 7
+			}
+		}
+
+		fun text(): String {
+			val n = int()
+			val s = String(b, p, n ushr 1, if (n and 1 == 0) Charsets.ISO_8859_1 else Charsets.UTF_8)
+			p += n ushr 1
+			return s
+		}
+	}
+
 	// ── Matching ───────────────────────────────────────────────────────────────────────────────
 	/**
 	 * Decides about one request. [pageHost] is the host of the page that made it (null when not
@@ -589,6 +768,28 @@ class FilterEngine {
 	}
 
 	companion object {
+		/** The first and last number in a [save]d file. Raise it when the file or the way rules are read changes. */
+		private const val FILE_MARK = 0x4C540001
+
+		/** Which lists a [save]d file was made of, or null when it isn't one (or an older kind). */
+		fun keyOf(bytes: ByteArray): String? = try {
+			val b = In(bytes)
+			if (b.int() == FILE_MARK) b.text() else null
+		} catch (e: Exception) {
+			null
+		}
+
+		/** The blocker that [save] put away, or null when the file can't be used. */
+		fun load(bytes: ByteArray): FilterEngine? = try {
+			val b = In(bytes)
+			if (b.int() != FILE_MARK) null else {
+				b.text()
+				FilterEngine().also { it.read(b) }
+			}
+		} catch (e: Exception) {
+			null
+		}
+
 		const val T_SCRIPT = 1
 		const val T_IMAGE = 2
 		const val T_STYLESHEET = 4
@@ -728,7 +929,7 @@ class Cosmetic(val hide: List<String>, val unhide: List<String>, val generic: Bo
 /** One network filter. */
 class NetRule(
 	/** The rule as the list has it, when it can't be put together from the parts below. */
-	private val ownText: String?,
+	internal val ownText: String?,
 	/** "example.com" for "||example.com…" rules, else null. */
 	val host: String?,
 	/** The pattern (lower case) or the regex; null for pure host rules, "" for "applies to all". */
@@ -775,7 +976,7 @@ class NetRule(
  * times the memory, and it needs a new string for every part of an address that is looked up.
  */
 class RuleTable {
-	/** The first rule for each key; rules with the same key follow through [NetRule.next], in the lists' order. */
+	/** The first rule for each key; rules with the same key follow through [NetRule.next]. */
 	private var slots = arrayOfNulls<NetRule>(64)
 
 	/** How many keys there are. */
@@ -796,13 +997,39 @@ class RuleTable {
 			size++
 			return
 		}
-		var last: NetRule = first
-		while (true) {
-			// The same host with the same options, from another list: once is enough.
-			if (rule.pattern == null && last.pattern == null && last.opts === rule.opts && rule.host != null) return
-			last = last.next ?: break
+		// The same host with the same options, from another list: once is enough.
+		if (rule.pattern == null && rule.host != null) {
+			var r: NetRule? = first
+			var steps = 0
+			while (r != null && steps++ < 32) {
+				if (r.pattern == null && r.opts === rule.opts) return
+				r = r.next
+			}
 		}
-		last.next = rule
+		// Right after the first one. Going to the end of the row each time took minutes when a list had 190,000 rules
+		// for one site (25 Dec 2026: pages were slow and ads came through until it was done).
+		rule.next = first.next
+		first.next = rule
+	}
+
+	/** Every rule, and room for as many: for [FilterEngine.save] and [FilterEngine.load]. */
+	fun all(): List<NetRule> {
+		val out = ArrayList<NetRule>(size)
+		for (s in slots) {
+			var r = s
+			while (r != null) {
+				out.add(r)
+				r = r.next
+			}
+		}
+		return out
+	}
+
+	fun reserve(rules: Int) {
+		if (size > 0) return
+		var n = 64
+		while (n * 3 < (rules + 1) * 4) n *= 2
+		slots = arrayOfNulls(n)
 	}
 
 	private fun put(rule: NetRule) {

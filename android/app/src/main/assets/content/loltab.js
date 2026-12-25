@@ -111,7 +111,7 @@
 	}
 	var genericSheet = new Sheet();
 	var siteSheet = new Sheet();
-	var keyedSheet = new Sheet();
+	var keyedSheets = []; // one for each answer: a sheet that grows is read from the start again each time
 	var unhide = {};
 	var genericOn = true;
 	var stopped = false;
@@ -147,14 +147,13 @@
 		stopped = true;
 		genericSheet.set('');
 		siteSheet.set('');
-		keyedSheet.set('');
+		keyedSheets.forEach(function (s) { s.set(''); });
 		if (observer) observer.disconnect();
 	}
 
 	// ── Generic rules for the classes and ids the page uses ────────────────────────────────
 	var seen = {};
 	var queue = [];
-	var keyedRules = [];
 	var observer = null;
 	var timer = 0;
 
@@ -192,8 +191,9 @@
 		post({ type: 'generic', host: host, top: top, keys: keys }, function (m) {
 			var fresh = (m.selectors || []).filter(function (s) { return !unhide[s]; });
 			if (!fresh.length) return;
-			keyedRules = keyedRules.concat(fresh);
-			keyedSheet.set(rules(keyedRules));
+			var s = new Sheet();
+			s.set(rules(fresh));
+			keyedSheets.push(s);
 		});
 		if (queue.length) schedule();
 	}
@@ -207,20 +207,42 @@
 		var begin = function () {
 			scan(document.documentElement);
 			schedule();
-			observer = new MutationObserver(function (records) {
-				for (var i = 0; i < records.length; i++) {
-					var r = records[i];
-					if (r.type === 'attributes') collect(r.target);
-					else for (var j = 0; j < r.addedNodes.length; j++) {
-						var node = r.addedNodes[j];
-						if (node.nodeType === 1) scan(node);
-					}
-				}
+			// What changed is only noted, and looked at when the page has a moment: a page that builds itself changes
+			// thousands of times, and going through it each time held the page up.
+			var changed = new Set(), waiting = false;
+			var look = function () {
+				waiting = false;
+				if (stopped) return;
+				var list = changed;
+				changed = new Set();
+				list.forEach(function (node) {
+					if (!node.isConnected) return;
+					if (node.__loltabWhole) {
+						node.__loltabWhole = false;
+						scan(node);
+					} else collect(node);
+				});
 				if (queue.length) schedule();
 				// Some pages throw away style sheets they didn't add; put Loltab's back.
 				if (genericSheet.text) attach(genericSheet);
 				if (siteSheet.text) attach(siteSheet);
-				if (keyedSheet.text) attach(keyedSheet);
+				keyedSheets.forEach(attach);
+			};
+			observer = new MutationObserver(function (records) {
+				for (var i = 0; i < records.length; i++) {
+					var r = records[i];
+					if (r.type === 'attributes') changed.add(r.target);
+					else for (var j = 0; j < r.addedNodes.length; j++) {
+						var node = r.addedNodes[j];
+						if (node.nodeType !== 1) continue;
+						node.__loltabWhole = true;
+						changed.add(node);
+					}
+				}
+				if (waiting || !changed.size) return;
+				waiting = true;
+				if (window.requestIdleCallback) requestIdleCallback(look, { timeout: 250 });
+				else setTimeout(look, 60);
 			});
 			observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
 		};
@@ -240,7 +262,9 @@
 	});
 	appRules.push('a[href^="intent:"]', 'a[href^="market:"]');
 	var appSheet = new Sheet();
-	appSheet.set(rules(appRules));
+	// (YouTube is too heavy a page for more work than it needs, and has none of these on a TV.)
+	var YT = TV && /(^|\.)youtube(-nocookie)?\.com$/.test(host);
+	if (!YT) appSheet.set(rules(appRules));
 
 	var CONTINUE = /^(continue|stay|keep browsing|keep using|use|go to|view)( (in|on|with|to|the))*( mobile)? (browser|website|web site|web|site)\b|^(forts\u00e4tt|stanna|anv\u00e4nd) (i|p\u00e5) (webbl\u00e4saren|webben|webbplatsen|sajten)|^not now$|^inte nu$|^no,? thanks$|^nej tack$|^maybe later$|^kanske senare$/i;
 	// Words that every text above has. Asking for innerText makes the browser lay out the whole page, so only the
@@ -272,7 +296,7 @@
 			}
 		}
 	}
-	(function watchAppDialogs() {
+	if (!YT) (function watchAppDialogs() {
 		var until = Date.now() + 30000, queued = 0;
 		function later() {
 			if (queued || Date.now() > until) return;

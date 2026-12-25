@@ -126,6 +126,14 @@
 		return false;
 	}
 
+	// Parts of an answer that never hold a card, and most of its size: not looked into.
+	var NO_CARDS = {
+		thumbnail: 1, thumbnails: 1, navigationEndpoint: 1, serviceEndpoint: 1, command: 1, commandMetadata: 1, accessibility: 1,
+		accessibilityData: 1, menu: 1, trackingParams: 1, clickTrackingParams: 1, loggingDirectives: 1, loggingContext: 1, runs: 1,
+		title: 1, longBylineText: 1, shortBylineText: 1, ownerText: 1, badges: 1, ownerBadges: 1, channelThumbnailSupportedRenderers: 1,
+		thumbnailOverlays: 1, richThumbnail: 1, topbar: 1, streamingData: 1, playbackTracking: 1, frameworkUpdates: 1, responseContext: 1,
+		captions: 1, storyboards: 1, microformat: 1, videoDetails: 1, attestation: 1,
+	};
 	function pruneFeed(o, depth) {
 		if (!o || typeof o !== 'object' || depth > 40) return 0;
 		var n = 0;
@@ -146,13 +154,19 @@
 				continue;
 			}
 			var v = o[k];
-			if (v && typeof v === 'object') n += pruneFeed(v, depth + 1);
+			if (v && typeof v === 'object' && !NO_CARDS[k]) n += pruneFeed(v, depth + 1);
 		}
 		return n;
 	}
 
+	var cleaned = typeof WeakSet === 'function' ? new WeakSet() : null;
 	function clean(obj) {
 		if (!cfg.ytAds || !obj || typeof obj !== 'object') return obj;
+		// The same answer comes by here more than once (JSON.parse, then fetch): once is enough.
+		if (cleaned) {
+			if (cleaned.has(obj)) return obj;
+			cleaned.add(obj);
+		}
 		try {
 			var n = prunePlayer(obj, 0) + pruneFeed(obj, 0);
 			if (n) count(n);
@@ -191,9 +205,12 @@
 		var nativeJson = Response.prototype.json;
 		Response.prototype.json = function () {
 			var url = this.url || '';
-			var p = nativeJson.apply(this, arguments);
-			if (url.indexOf('/youtubei/') < 0 && url.indexOf('pbj=') < 0) return p;
-			return p.then(function (v) { return clean(v); });
+			if (url.indexOf('/youtubei/') < 0 && url.indexOf('pbj=') < 0) return nativeJson.apply(this, arguments);
+			// As text first: an answer without a word about ads needs no going through (they are megabytes long).
+			return this.text().then(function (t) {
+				var v = nativeParse(t);
+				return hasMarker(t) ? clean(v) : v;
+			});
 		};
 	} catch (e) {
 		/* no fetch */
@@ -244,11 +261,10 @@
 		'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer', 'ytd-banner-promo-renderer', 'ytd-promoted-sparkles-web-renderer',
 		'ytd-promoted-video-renderer', 'ytd-compact-promoted-video-renderer', 'ytd-display-ad-renderer', 'ytd-statement-banner-renderer',
 		'ytd-brand-video-singleton-renderer', 'ytd-brand-video-shelf-renderer', 'ytd-search-pyv-renderer', 'ytd-player-legacy-desktop-watch-ads-renderer',
-		'ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)', 'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
 		'.ytp-ad-overlay-container', '.ytp-ad-text-overlay', '.ytp-ad-image-overlay', '.ytp-suggested-action', '.ytp-paid-content-overlay',
 		'ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer', 'ytm-ad-slot-renderer', 'ad-slot-renderer',
-		'ytm-rich-item-renderer:has(> ad-slot-renderer)', 'ytm-paid-content-overlay-renderer', 'ytm-statement-banner-renderer', 'ytm-banner-promo-renderer',
-		'ytd-merch-shelf-renderer', 'ytm-merch-shelf-renderer', 'ytd-enforcement-message-view-model', 'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)',
+		'ytm-paid-content-overlay-renderer', 'ytm-statement-banner-renderer', 'ytm-banner-promo-renderer',
+		'ytd-merch-shelf-renderer', 'ytm-merch-shelf-renderer', 'ytd-enforcement-message-view-model',
 		'ytmusic-mealbar-promo-renderer', 'ytd-mealbar-promo-renderer',
 	];
 	var SHORTS_CSS = [
@@ -319,6 +335,17 @@
 		}
 	}
 	setInterval(adWatch, 400);
+
+	// The empty place around an ad card. (By hand: with ":has(…)" in the style sheet, YouTube's page was gone through
+	// again at every change, and it changes all the time.)
+	setInterval(function () {
+		if (!cfg.ytAds || document.hidden) return;
+		var ads = document.querySelectorAll('ytd-ad-slot-renderer,ad-slot-renderer,ytd-statement-banner-renderer');
+		for (var i = 0; i < ads.length; i++) {
+			var box = ads[i].closest('ytd-rich-item-renderer,ytd-rich-section-renderer,ytm-rich-item-renderer');
+			if (box && box.style.display !== 'none') box.style.display = 'none';
+		}
+	}, 1500);
 
 	// ── SponsorBlock ───────────────────────────────────────────────────────────────────────
 	var NAMES = {

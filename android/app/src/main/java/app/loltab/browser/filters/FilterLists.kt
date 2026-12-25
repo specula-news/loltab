@@ -1,6 +1,7 @@
 package app.loltab.browser.filters
 
 import android.content.Context
+import app.loltab.browser.BuildConfig
 import app.loltab.browser.Net
 import app.loltab.browser.Prefs
 import org.json.JSONArray
@@ -18,6 +19,8 @@ class FilterList(
 	val domains: Boolean,
 	/** On for new installs. */
 	val on: Boolean,
+	/** Only its lines about whole sites, not those about single files on a site. */
+	val hostsOnly: Boolean = false,
 )
 
 /**
@@ -49,10 +52,11 @@ object FilterLists {
 		FilterList(
 			"urlhaus", "Malicious URL blocklist", "Sites that spread malware (URLhaus)",
 			listOf(
-				"https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt",
-				"https://curbengh.github.io/urlhaus-filter/urlhaus-filter-online.txt",
+				// The list of sites (2,500). The one with every file on them has 265,000 lines and 28 MB.
+				"https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains-online.txt",
+				"https://curbengh.github.io/urlhaus-filter/urlhaus-filter-domains-online.txt",
 			),
-			domains = false, on = true,
+			domains = true, on = true, hostsOnly = true,
 		),
 		FilterList(
 			"cookies", "EasyList Cookie", "Hides cookie banners (may hide a site's own consent box)",
@@ -111,17 +115,73 @@ object FilterLists {
 		false
 	}
 
-	/** Builds a blocker from every list that's switched on. */
+	/** Builds a blocker from every list that's switched on, and puts it away for the next start. */
 	fun build(context: Context, prefs: Prefs): FilterEngine {
-		val e = FilterEngine()
-		for (l in enabled(prefs)) {
-			val t = text(context, l) ?: continue
-			e.addList(t, l.domains)
+		val lists = enabled(prefs)
+		val key = key(context, lists)
+		val e = engineOf(lists) { text(context, it) }
+		try {
+			val target = File(dir(context), ENGINE_FILE)
+			val tmp = File(target.parentFile, "$ENGINE_FILE.new")
+			tmp.outputStream().use { e.save(it, key) }
+			if (!tmp.renameTo(target)) {
+				target.delete()
+				tmp.renameTo(target)
+			}
+		} catch (x: Exception) {
+			// storage full: the lists are read again at the next start
 		}
+		return e
+	}
+
+	/** (Also used when Loltab is built, see EngineFileTest.) */
+	fun engineOf(lists: List<FilterList>, text: (FilterList) -> String?): FilterEngine {
+		val e = FilterEngine()
+		for (l in lists) e.addList(text(l) ?: continue, l.domains, l.hostsOnly)
 		e.addList(LOLTAB_RULES)
 		e.finish()
 		return e
 	}
+
+	/** A blocker that is ready to use; [fresh]: made of exactly the lists there are now. */
+	class Ready(val engine: FilterEngine, val fresh: Boolean)
+
+	/**
+	 * The blocker from last time, or the one built into the app, without reading the lists: a TV needs many seconds for
+	 * those, and until then pages had their ads. Null when there is none for the lists that are switched on.
+	 */
+	fun ready(context: Context, prefs: Prefs): Ready? {
+		val lists = enabled(prefs)
+		val want = key(context, lists)
+		val own = File(dir(context), ENGINE_FILE)
+		val builtIn = { context.assets.open("filters/$ENGINE_FILE").use { it.readBytes() } }
+		val untouched = lists.none { file(context, it.id).length() > 0 }
+		for (source in if (untouched) listOf(builtIn, { own.readBytes() }) else listOf({ own.readBytes() }, builtIn)) {
+			try {
+				val bytes = source()
+				val key = FilterEngine.keyOf(bytes) ?: continue
+				if (idsOf(key) != idsOf(want)) continue
+				val e = FilterEngine.load(bytes) ?: continue
+				return Ready(e, key == want || untouched && source === builtIn)
+			} catch (e: Exception) {
+				// not there
+			}
+		}
+		return null
+	}
+
+	/** "easylist:d123-456 swedish:b1016": each list, and which copy of it (downloaded, or built into which version). */
+	private fun key(context: Context, lists: List<FilterList>): String = lists.joinToString(" ") { l ->
+		val f = file(context, l.id)
+		l.id + ":" + if (f.length() > 0) "d${f.length()}-${f.lastModified()}" else "b${BuildConfig.VERSION_CODE}"
+	}
+
+	fun builtInKey(lists: List<FilterList>): String = lists.joinToString(" ") { it.id + ":b" }
+
+	private fun idsOf(key: String): Set<String> = key.split(' ').map { it.substringBefore(':') }.toSet()
+
+	/** See [FilterEngine.save]. */
+	const val ENGINE_FILE = "engine.bin"
 
 	/** True when the lists haven't been downloaded for a week (or ever). */
 	fun dueForUpdate(prefs: Prefs): Boolean =

@@ -31,7 +31,7 @@ object Blocker {
 	var generation = 0
 		private set
 
-	private val worker = Executors.newSingleThreadExecutor()
+	private val worker = Executors.newSingleThreadScheduledExecutor()
 	private val listeners = ArrayList<() -> Unit>()
 	private lateinit var app: Context
 	private lateinit var prefs: Prefs
@@ -57,32 +57,60 @@ object Blocker {
 	/** Loads the lists again (after an update or a change in Settings) in the background. */
 	fun rebuild(firstTime: Boolean = false, downloadMissing: Boolean = false) {
 		worker.execute {
-			load(downloadMissing)
-			if (firstTime && prefs.bool(Prefs.KEY_LISTS_AUTO) && FilterLists.dueForUpdate(prefs)) updateLists(null)
+			if (!firstTime) {
+				load(downloadMissing)
+				return@execute
+			}
+			// The blocker from last time is ready at once. What there is to renew waits until you have your first page.
+			val ready = try {
+				FilterLists.ready(app, prefs)
+			} catch (t: Throwable) {
+				null
+			}
+			if (ready != null) use(ready.engine) else load()
+			val due = prefs.bool(Prefs.KEY_LISTS_AUTO) && FilterLists.dueForUpdate(prefs)
+			if (due) worker.schedule({ updateLists(null) }, 90, TimeUnit.SECONDS)
+			else if (ready != null && !ready.fresh) worker.schedule({ load() }, 45, TimeUnit.SECONDS)
+		}
+	}
+
+	private fun use(e: FilterEngine) {
+		engine = e
+		genericJson = JSONArray(e.genericSelectors()).toString()
+		generation++
+		ready.countDown()
+		synchronized(listeners) { listeners.toList() }.forEach { it() }
+	}
+
+	/** Work that nobody waits for: the page you look at goes first. */
+	private inline fun <T> quietly(work: () -> T): T {
+		val quiet = engine != null
+		if (quiet) android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+		try {
+			return work()
+		} finally {
+			if (quiet) android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
 		}
 	}
 
 	/** On the worker: builds the engine, then tells the tabs (also the first time: a tab opened before has a script without the lists). */
 	private fun load(downloadMissing: Boolean = false) {
-		try {
-			if (downloadMissing) FilterLists.update(app, prefs, missingOnly = true)
-			val e = FilterLists.build(app, prefs)
-			engine = e
-			genericJson = JSONArray(e.genericSelectors()).toString()
-			generation++
+		val e = try {
+			quietly {
+				if (downloadMissing) FilterLists.update(app, prefs, missingOnly = true)
+				FilterLists.build(app, prefs)
+			}
 		} catch (t: Throwable) {
-			if (engine == null) engine = FilterEngine().also { it.finish() }
-		} finally {
-			ready.countDown()
+			engine ?: FilterEngine().also { it.finish() }
 		}
-		synchronized(listeners) { listeners.toList() }.forEach { it() }
+		use(e)
 	}
 
 	/** Downloads new copies of the lists, then rebuilds. [done] gets (lists updated, errors) when the new lists are in use. */
 	fun updateLists(done: ((Int, List<String>) -> Unit)?) {
 		worker.execute {
 			val (ok, errors) = try {
-				FilterLists.update(app, prefs)
+				quietly { FilterLists.update(app, prefs) }
 			} catch (t: Throwable) {
 				Pair(0, listOf(t.message ?: "failed"))
 			}

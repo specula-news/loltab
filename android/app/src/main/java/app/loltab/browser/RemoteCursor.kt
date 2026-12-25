@@ -1,5 +1,6 @@
 package app.loltab.browser
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -12,13 +13,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * A mouse pointer for the TV remote: the arrows move it, OK clicks where it points, and at the
  * screen's edges it scrolls the page (with mouse-wheel steps, so scrolling boxes inside the page
- * work too). Websites are made for a mouse or a finger; this gives them one.
+ * work too). Up or Down twice, quickly: straight to that edge, so the next press scrolls. Websites are made for a mouse or a finger; this gives them one.
  *
  * The view covers the whole window (toolbar and page), so the pointer can go up onto the toolbar
  * like a real mouse: the button under it is outlined and OK presses it (on the address bar: type
@@ -41,6 +43,10 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	private val me = IntArray(2)
 	private val other = IntArray(2)
 	private val hide = Runnable { animate().alpha(0f).setDuration(400).start() }
+	/** The last short press of Up or Down: a second one right after it takes the pointer to that edge. */
+	private var lastKey = 0
+	private var lastPress = 0L
+	private var glide: ValueAnimator? = null
 
 	init {
 		isFocusable = false
@@ -161,6 +167,27 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 				val maxX = width - margin
 				val maxY = wy + web.height - ui.dp(10).toFloat()
 				val onBar = py < webTop
+				val now = event.eventTime
+				val twice = repeat == 0 && event.keyCode == lastKey && now - lastPress < DOUBLE_MS
+				if (repeat == 0) {
+					lastKey = event.keyCode
+					lastPress = now
+				} else lastKey = 0
+				// Still on its way: it is there now. (Ending one that has ended would bring the pointer back to that edge.)
+				glide?.let { if (it.isStarted) it.end() }
+				glide = null
+				if (twice && !onBar) {
+					val edge = when (event.keyCode) {
+						KeyEvent.KEYCODE_DPAD_UP -> webTop + margin
+						KeyEvent.KEYCODE_DPAD_DOWN -> maxY
+						else -> py
+					}
+					// (Already there: it goes on scrolling, below.)
+					if (abs(edge - py) > step) {
+						glideTo(edge)
+						return true
+					}
+				}
 				when (event.keyCode) {
 					KeyEvent.KEYCODE_DPAD_UP -> {
 						if (onBar) py = max(minY, py - step)
@@ -208,6 +235,19 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 			}
 		}
 		return false
+	}
+
+	/** To the top or bottom edge, quick but visible, so you see where it went. */
+	private fun glideTo(y: Float) {
+		target = null
+		glide = ValueAnimator.ofFloat(py, y).apply {
+			duration = 110
+			addUpdateListener {
+				py = it.animatedValue as Float
+				invalidate()
+			}
+			start()
+		}
 	}
 
 	/** Back from the toolbar: the pointer goes into the page again (just under the toolbar). */
@@ -258,5 +298,10 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		coords.setAxisValue(MotionEvent.AXIS_VSCROLL, v)
 		val t = SystemClock.uptimeMillis()
 		return MotionEvent.obtain(t, t, action, 1, arrayOf(props), arrayOf(coords), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+	}
+
+	private companion object {
+		/** Two presses within this time belong together (tapping along slowly still moves step by step). */
+		const val DOUBLE_MS = 280L
 	}
 }

@@ -50,6 +50,23 @@ android {
 	}
 }
 
+// The malware list names every single file on GitHub it has ever seen (28 MB). Only its sites go into the app.
+val malwareList = file("src/main/assets/filters/urlhaus.txt")
+val trimLists = tasks.register("trimLists") {
+	val list = malwareList
+	doLast {
+		if (list.length() > 1_000_000) {
+			val keep = list.useLines { lines -> lines.filter { it.startsWith("!") || it.startsWith("#") || '/' !in it }.toList() }
+			list.writeText(keep.joinToString("\n", postfix = "\n"))
+		}
+	}
+}
+tasks.configureEach { if (name == "preBuild") dependsOn(trimLists) }
+
+// The unit tests also write assets/filters/engine.bin, the blocker ready to use (EngineFileTest): before the app is packed.
+tasks.configureEach { if (name == "mergeReleaseAssets") dependsOn("testDebugUnitTest") }
+tasks.withType<Test>().configureEach { outputs.upToDateWhen { false } }
+
 base.archivesName.set("loltab-v$appVersionName")
 
 dependencies {
