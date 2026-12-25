@@ -342,7 +342,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		action("Your bookmarks", "Move, rename, change the address, folders", if (n == 1) "1 bookmark" else "$n bookmarks") { activity.openBookmarks() }
 		action("Add a bookmark", "Type its address; it shows in the bookmarks bar and on Loltab Home", "Add") { activity.addBookmarkByHand { refresh() } }
 		val from = Store.browserNames()
-		action("Bookmarks from my computer", if (from.isEmpty()) "Those in Edge or Chrome, kept the same by themselves" else "From ${from.joinToString(" and ")}", if (from.isEmpty()) "Get them" else "Look") { activity.computerBookmarks() }
+		action("My bookmarks from Chrome and Edge", if (from.isEmpty()) "With Google on your phone, or an add-on for Edge. Later changes follow by themselves" else "From ${from.joinToString(" and ")}", if (from.isEmpty()) "Get them" else "Look") { activity.computerBookmarks() }
 		action("Bookmarks from a file", "The file that a browser exports, or the one from Google", "Choose") { activity.importBookmarks() }
 		prefCycle(Prefs.KEY_MARKS_BAR, "Bookmarks bar", "Under the address bar, as in Edge and Chrome (not on a narrow screen)",
 			listOf("all" to "Always", "web" to "Not on Home", "off" to "Off"))

@@ -200,7 +200,6 @@ class MainActivity : ComponentActivity() {
 		LiSync.onMessage = syncMessage
 		LiSync.onBrowsers = browsersCame
 		Thread { LiSync.startupSync() }.start()
-		main.postDelayed({ Reports.hello() }, 10_000)
 
 		if (prefs.bool(Prefs.KEY_AUTO_UPDATE) && System.currentTimeMillis() - prefs.long(Prefs.KEY_LAST_UPDATE_CHECK) > 20 * 3600_000L) {
 			Thread {
@@ -218,19 +217,26 @@ class MainActivity : ComponentActivity() {
 		handleIntent(intent)
 	}
 
-	/** Bookmarks changed in Edge or Chrome on your computer: looked for every ten minutes while Loltab is open, and when it opens. */
-	private val lookAtBrowsers = object : Runnable {
+	/** Bookmarks changed in Chrome or Edge: looked for every ten minutes while Loltab is open, and when it opens. Soon again while Google packs them. */
+	private val lookAtBrowsers: Runnable = object : Runnable {
 		override fun run() {
-			Thread { LiSync.syncBrowsersQuietly() }.start()
-			main.postDelayed(this, 10 * 60_000L)
+			val look = this
+			Thread {
+				LiSync.syncBrowsersQuietly(now = LiSync.googlePacking)
+				runOnUiThread { if (resumed) lookAgain(look, LiSync.lookAgainIn()) }
+			}.start()
 		}
+	}
+
+	private fun lookAgain(look: Runnable, after: Long) {
+		main.removeCallbacks(look)
+		main.postDelayed(look, after)
 	}
 
 	override fun onResume() {
 		super.onResume()
 		resumed = true
-		main.removeCallbacks(lookAtBrowsers)
-		main.postDelayed(lookAtBrowsers, 5_000)
+		lookAgain(lookAtBrowsers, 5_000)
 		current?.let { if (!it.onHome) if (it.webViewOrNull == null) reopen(it) else it.webViewOrNull?.onResume() }
 		if (customView != null) enterImmersive()
 	}
@@ -2198,7 +2204,7 @@ class MainActivity : ComponentActivity() {
 				"Sign in to sync",
 				"Scan the code with your phone, or open this address on any phone or computer:",
 				listOf("Say yes there. It has to show the same code as here:"),
-				"Your settings and bookmarks are then the same on all your TVs, and the bookmarks of Edge and Chrome on your computer come here too.",
+				"Your settings and bookmarks are then the same on all your TVs, and your bookmarks from Chrome (with “Continue with Google”) and Edge come here too.",
 				listOf("Type my password instead" to { signInWithPassword(done) }),
 			) {}
 			Thread { waitForPhone(p, done) }.start()
@@ -2274,7 +2280,8 @@ class MainActivity : ComponentActivity() {
 		fun after() {
 			done()
 			background({ LiSync.syncBrowsers(now = true) }, { e -> Reports.log("bookmarks of the browsers: ${e.message}") }) {
-				if (LiSync.onServer && Store.browserNames().isEmpty() && panel == null) computerBookmarks()
+				if (LiSync.googlePacking) googleIsPacking()
+				else if (LiSync.onServer && Store.browserNames().isEmpty() && panel == null) computerBookmarks()
 			}
 		}
 		background({ LiSync.fetch() }, { e -> toast(e.message ?: "Li’Server couldn’t be reached") }) { remote ->
@@ -2307,7 +2314,14 @@ class MainActivity : ComponentActivity() {
 	/** The three dots › Sync, when signed in. */
 	private fun showSync() {
 		val from = Store.browserNames()
-		choices("Signed in as ${LiSync.user}" + (if (from.isEmpty()) "" else "\nBookmarks from ${from.joinToString(" and ")}"), listOf(
+		val google = LiSync.google
+		val marks = when {
+			google?.state == "packing" && "Google" !in from -> "\nGoogle is packing your bookmarks"
+			google?.state == "problem" && google.code == "sign_in" -> "\nGoogle wants you to sign in again"
+			from.isEmpty() -> ""
+			else -> "\nBookmarks from ${from.joinToString(" and ")}"
+		}
+		choices("Signed in as ${LiSync.user}$marks", listOf(
 			(if (LiSync.onServer) "Sync now" else "Turn sync on") to {
 				if (!LiSync.onServer) chooseCopy {} else background({
 					val what = LiSync.smartSync()
@@ -2315,7 +2329,7 @@ class MainActivity : ComponentActivity() {
 					what
 				}, { e -> toast(e.message ?: "Li’Server couldn’t be reached") }) { what -> if (!what.startsWith("Loaded")) toast(if (what == "Saved") "Synced" else what) }
 			},
-			"Bookmarks from my computer" to { computerBookmarks() },
+			"My bookmarks from Chrome and Edge" to { computerBookmarks() },
 			"All sync settings" to { openSettings("liserver") },
 			"Sign out" to {
 				confirm("Sign out?", "Your settings and bookmarks stay on this TV; they are no longer synced.", "Sign out") {
@@ -2325,18 +2339,41 @@ class MainActivity : ComponentActivity() {
 		))
 	}
 
+	/** Allowed on the phone: Google gets them ready, and they come by themselves. */
+	private fun googleIsPacking() {
+		toast("Google is packing your bookmarks. They come here by themselves, usually in some minutes.")
+		lookAgain(lookAtBrowsers, LiSync.lookAgainIn())
+	}
+
 	/**
-	 * The bookmarks of Edge or Chrome: a page on your Li'Server gives them the add-on that sends them. While this shows it
-	 * looks for them, and closes when they come.
+	 * Your bookmarks from Chrome and Edge: a page on your Li'Server where you sign in with Google on your phone, or (Edge, or
+	 * without Google) get an add-on for the browser on your computer. While this shows it looks for them, and closes when
+	 * they come or when Google starts packing them.
 	 */
 	fun computerBookmarks() {
 		if (!LiSync.onServer) return if (LiSync.signedIn) chooseCopy {} else signInToSync()
 		val names = Store.browserNames()
-		val p = QrPanel(
+		val google = LiSync.google
+		val packing = LiSync.googlePacking
+		val now = if (names.isEmpty()) "" else "Now from: ${names.joinToString(", ")}."
+		val p = if (google != null && (packing || google.state == "ok")) QrPanel(
+			"Your bookmarks from Chrome and Edge",
+			"How it is with them shows on this page, on your phone or computer:",
+			listOf("Chrome: " + if (packing) "Google is packing them now. They come here by themselves." else "Google hands them out once a day, and changes come here by themselves.",
+				"Edge: open the page in Edge on your computer. It gives that browser a small add-on."),
+			now,
+			listOf("From a file instead" to { importBookmarks() }),
+		) {} else if (google != null) QrPanel(
+			"Your bookmarks from Chrome",
+			"On your phone, press “Continue with Google”. If you don’t see it, scan the code or open this address:",
+			listOf("Allow your Chrome bookmarks. When Google asks for how long, choose 180 days.", "They show up here by themselves after some minutes. You don’t have to wait here."),
+			listOf(now, "Bookmarks in Edge: open the page in Edge on your computer.").filter { it.isNotEmpty() }.joinToString(" "),
+			listOf("From a file instead" to { importBookmarks() }),
+		) {} else QrPanel(
 			"Bookmarks from your computer",
 			"Open this address in Edge or Chrome on your computer:",
 			listOf("It gives that browser a small add-on. Follow the steps there.", "Your bookmarks show up here, and later changes follow by themselves."),
-			if (names.isEmpty()) "Bookmarks that Edge or Chrome keeps in your Microsoft or Google account are in there too." else "Now from: ${names.joinToString(", ")}.",
+			now.ifEmpty { "Bookmarks that Edge or Chrome keeps in your Microsoft or Google account are in there too." },
 			listOf("From a file instead" to { importBookmarks() }),
 		) {}
 		p.show(LiSync.base()?.plus("/bookmarks"), "Your Li’Server isn’t known")
@@ -2351,6 +2388,12 @@ class MainActivity : ComponentActivity() {
 					emptyList()
 				}
 				if (new.isNotEmpty()) runOnUiThread { if (!p.gone) closePanels() }
+				else if (!packing && LiSync.googlePacking) runOnUiThread {
+					if (!p.gone) {
+						closePanels()
+						googleIsPacking()
+					}
+				}
 			}
 		}.start()
 	}

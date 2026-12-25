@@ -17,6 +17,7 @@ class LoltabApp : Application() {
 		Stats.init(this)
 		Store.init(this)
 		Reports.init(this)
+		registerActivityLifecycleCallbacks(InUse(Reports::hello))
 		LiSync.init(this, prefs)
 		val previous = Thread.getDefaultUncaughtExceptionHandler()
 		Thread.setDefaultUncaughtExceptionHandler { thread, error ->

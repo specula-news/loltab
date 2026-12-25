@@ -179,11 +179,39 @@ object LiSync {
 	// ── Your browsers' bookmarks ────────────────────────────────────────────────────────────
 	@Volatile private var browsersAt = 0L
 
+	/** How it is with the bookmarks of your Google account: "off", "packing" (Google gets them ready), "ok" or "problem" with [text]. */
+	class Google(val state: String, val text: String, val code: String)
+
+	/** Null: your Li'Server doesn't offer it to you (or wasn't asked yet). */
+	@Volatile var google: Google? = null
+		private set
+	@Volatile private var packingAt = 0L
+
+	val googlePacking: Boolean get() = google?.state == "packing"
+
+	/** When to look for bookmarks again: soon while Google is packing them (it takes minutes, or a day), else every ten minutes. */
+	fun lookAgainIn(): Long = when {
+		!googlePacking -> 10 * 60_000L
+		android.os.SystemClock.elapsedRealtime() - packingAt < 20 * 60_000L -> 15_000L
+		else -> 60_000L
+	}
+
+	private fun googleIs(o: JSONObject?) {
+		val g = o?.let { Google(it.optString("state"), it.optString("text"), it.optString("code")) }
+		if (g?.state == "packing" && !googlePacking) packingAt = android.os.SystemClock.elapsedRealtime()
+		google = g
+		// something only you can do (the time you allowed is over, a click at Google): said once. The network is no news.
+		val trouble = if (g?.state == "problem" && g.code != "offline" && g.code != "error") g.text else ""
+		if (trouble == sp.getString("googleTrouble", "")) return
+		sp.edit().putString("googleTrouble", trouble).apply()
+		if (trouble.isNotEmpty()) tell("Bookmarks from Google: $trouble")
+	}
+
 	/** On the main thread after a browser's changes came in; what to say ("" = nothing). */
 	var onBrowsers: ((String) -> Unit)? = null
 
 	/**
-	 * The bookmarks of Edge and Chrome on your computers: what changed there since the last time comes into yours.
+	 * The bookmarks of your Google account, and of Edge and Chrome on your computers: what changed there since the last time comes into yours.
 	 * At most every few minutes unless [now]. Returns the browsers that are new here.
 	 */
 	fun syncBrowsers(now: Boolean = false): List<Pair<String, Int>> {
@@ -192,7 +220,9 @@ object LiSync {
 		if (!now && time - browsersAt < 4 * 60_000L) return emptyList()
 		browsersAt = time
 		val a = authed("GET", "/api/bookmarks?have=" + java.net.URLEncoder.encode(Store.browsersHave(), "UTF-8"), null, "Li’Server needs its update first (1.5.11)", maxBytes = 8 * 1024 * 1024)
-		val list = JSONObject(a.body).optJSONArray("browsers") ?: return emptyList()
+		val answer = JSONObject(a.body)
+		googleIs(answer.optJSONObject("google"))
+		val list = answer.optJSONArray("browsers") ?: return emptyList()
 		val before = Store.browsersHave()
 		val new = Store.takeBrowsers(list)
 		if (Store.browsersHave() != before) main.post {
@@ -202,9 +232,9 @@ object LiSync {
 	}
 
 	/** The same, when nobody waits for it: offline or an older Li'Server is no news. */
-	fun syncBrowsersQuietly() {
+	fun syncBrowsersQuietly(now: Boolean = false) {
 		try {
-			syncBrowsers()
+			syncBrowsers(now)
 		} catch (e: NeedSignIn) {
 			tell(e.message ?: "Sign in to Li'Server again")
 		} catch (e: Exception) {
@@ -225,8 +255,9 @@ object LiSync {
 	private fun forget() {
 		sp.edit().remove("cookie").remove("csrf").remove("user").remove("pass")
 			.putString("where", "local").remove("syncedAt").remove("serverSaved").remove("syncedWhat")
-			.remove("savedAt").remove("loadedAt").remove("sharing").remove("sharedAt").remove("sharedSince").apply()
+			.remove("savedAt").remove("loadedAt").remove("sharing").remove("sharedAt").remove("sharedSince").remove("googleTrouble").apply()
 		lastRemote = null
+		google = null
 		main.removeCallbacks(uploadJob)
 	}
 

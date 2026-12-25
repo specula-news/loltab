@@ -16,8 +16,8 @@ import java.util.UUID
 /**
  * What went wrong, for your own Li'Server (POST /api/reports, kept in its reports folder, never public): a short
  * log of problems (pages that didn't load, pages that crashed, updates that failed), the last crash, and a report
- * you send from Settings. Each kind is sent once per run. Also says hello to Li'Server once per run
- * (POST /api/apps/hello: app, version, this TV), so Li'Server's Projects page shows which TV runs which Loltab.
+ * you send from Settings. Each kind is sent once per run. Also says hello to Li'Server while Loltab is open
+ * (POST /api/apps/hello: app, version, this TV), so Li'Server shows which TV runs which Loltab, and whether it is in use.
  * Nothing personal: no addresses you visited beyond the site's name, no cookies, no passwords.
  */
 object Reports {
@@ -25,7 +25,6 @@ object Reports {
 	private val lines = ArrayDeque<String>()
 	private val sent = HashSet<String>()
 	private val time = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
-	@Volatile private var helloDone = false
 	private lateinit var sp: SharedPreferences
 
 	fun init(context: Context) {
@@ -83,25 +82,23 @@ object Reports {
 		return postJson("$base/api/reports", body)
 	}
 
-	/** Once per run, a little after the start: which Loltab this TV runs. Failures don't matter. */
-	fun hello() {
-		if (helloDone || !::sp.isInitialized) return
-		helloDone = true
-		Thread {
-			val base = server() ?: return@Thread
-			var install = sp.getString("install", null)
-			if (install.isNullOrEmpty()) {
-				install = UUID.randomUUID().toString()
-				sp.edit().putString("install", install).apply()
-			}
-			val body = JSONObject()
-				.put("app", "loltab")
-				.put("version", BuildConfig.VERSION_NAME)
-				.put("install", install)
-				.put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-				.put("android", Build.VERSION.RELEASE)
-			postJson("$base/api/apps/hello", body)
-		}.start()
+	/** Which Loltab this TV runs, and whether it is [open] right now ([InUse] asks, off the main thread). Failures don't matter. */
+	fun hello(open: Boolean) {
+		if (!::sp.isInitialized) return
+		val base = server() ?: return
+		var install = sp.getString("install", null)
+		if (install.isNullOrEmpty()) {
+			install = UUID.randomUUID().toString()
+			sp.edit().putString("install", install).apply()
+		}
+		val body = JSONObject()
+			.put("app", "loltab")
+			.put("version", BuildConfig.VERSION_NAME)
+			.put("install", install)
+			.put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+			.put("android", Build.VERSION.RELEASE)
+			.put("open", open)
+		postJson("$base/api/apps/hello", body)
 	}
 
 	/** The Li'Server to send to: the one in Settings › Li'Server, else the update server (looked up when needed). */
