@@ -309,6 +309,15 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		cycle("Theme", "The colours of Loltab", Palette.ALL.map { it.id to it.name }, { prefs.string(Prefs.KEY_THEME) }) { prefs.set(Prefs.KEY_THEME, it) }
 		prefCycle(Prefs.KEY_UI_SCALE, "Toolbar size", "Bigger buttons for TVs and car screens", percents(80, 90, 100, 115, 130, 150))
 		prefToggle(Prefs.KEY_CLOCK, "Clock on Loltab Home")
+		header("Tiles on Loltab Home")
+		prefToggle(Prefs.KEY_SHINE, "Selected tile is animated", "Off: it only grows a little")
+		val about = { Shine.STYLES[prefs.int(Prefs.KEY_SHINE_STYLE).coerceIn(0, Shine.STYLES.lastIndex)].about }
+		var style: RowViews? = null
+		style = cycle("Animation", about(), Shine.STYLES.mapIndexed { i, s -> i to s.name }, { prefs.int(Prefs.KEY_SHINE_STYLE).coerceIn(0, Shine.STYLES.lastIndex) }) {
+			prefs.set(Prefs.KEY_SHINE_STYLE, it)
+			style?.detail?.text = about()
+		}
+		cycle("Animation speed", "Hold OK on a tile on Loltab Home to try them out", Shine.SPEEDS.mapIndexed { i, s -> i to s }, { prefs.int(Prefs.KEY_SHINE_SPEED).coerceIn(0, Shine.SPEEDS.lastIndex) }) { prefs.set(Prefs.KEY_SHINE_SPEED, it) }
 	}
 
 	private fun browsing() {

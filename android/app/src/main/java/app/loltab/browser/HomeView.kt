@@ -120,7 +120,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		val head = LinearLayout(activity)
 		head.gravity = Gravity.CENTER_VERTICAL
 		head.addView(ui.text("Bookmarks", 18f, p.text, ui.sansBold))
-		head.addView(ui.text("   Hold OK on one to rename, move, put in a folder or remove it", 12f, p.text3))
+		head.addView(ui.text("   Hold OK on one to rename, move or remove it, or to choose its animation", 12f, p.text3))
 		column.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
 		tiles = LinearLayout(activity)
 		tiles.orientation = LinearLayout.VERTICAL
@@ -283,7 +283,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		if (moving == m.id) t.background = ui.rounded(p.accentDim, 18f, ui.dp(3), p.green)
 		t.setOnClickListener { activity.openMark(m) }
 		t.setOnLongClickListener {
-			if (moving == null) activity.markMenu(m) { startMoving(m.id) }
+			if (moving == null) activity.markMenu(m, t) { startMoving(m.id) }
 			true
 		}
 		t.setOnKeyListener { _, code, e -> movingKey(m.id, code, e) }
@@ -295,7 +295,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		if (title.isNotBlank()) t.contentDescription = "$name, $title"
 		t.setOnClickListener { activity.go(url) }
 		t.setOnLongClickListener {
-			activity.recentMenu(name, title, url)
+			activity.recentMenu(name, title, url, t)
 			true
 		}
 		return t
@@ -309,8 +309,15 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		val t = tile(i, name)
 		t.tag = name
 		t.setOnClickListener { onClick() }
+		t.setOnLongClickListener {
+			activity.animationMenu(t)
+			true
+		}
 		return t
 	}
+
+	/** [tile] itself, or the one that took its place when Home was filled again. */
+	fun tileNow(tile: View): View? = if (tile.isAttachedToWindow) tile else tileViews().firstOrNull { it.tag != null && it.tag == tile.tag } ?: firstTile
 
 	// ── Moving a tile with the arrows ────────────────────────────────────────────────────────
 	val isMoving: Boolean get() = moving != null

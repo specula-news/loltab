@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
 		ui = Ui(this, palette, prefs.int(Prefs.KEY_UI_SCALE).coerceIn(70, 160) / 100f)
 
 		val crash = LoltabApp.takeLastCrash(this)
+		applyShine()
 		buildViews()
 		applyOrientation()
 		prefs.onChange(prefListener)
@@ -1806,8 +1807,17 @@ class MainActivity : ComponentActivity() {
 			}
 			Prefs.KEY_COOKIES -> tabs.forEach { it.consentChanged() }
 			Prefs.KEY_MARKS_BAR -> refreshChrome()
+			Prefs.KEY_SHINE, Prefs.KEY_SHINE_STYLE, Prefs.KEY_SHINE_SPEED -> applyShine()
 		}
 	}
+
+	/** How the chosen tile on Home moves. */
+	private fun applyShine() = Shine.set(
+		this,
+		prefs.bool(Prefs.KEY_SHINE),
+		prefs.int(Prefs.KEY_SHINE_STYLE).coerceIn(0, Shine.STYLES.lastIndex),
+		prefs.int(Prefs.KEY_SHINE_SPEED).coerceIn(0, Shine.SPEEDS.lastIndex),
+	)
 
 	fun clearData(what: String) {
 		val all = what == "all"
@@ -2109,8 +2119,8 @@ class MainActivity : ComponentActivity() {
 		openPanel(scroll, lp, rows.firstOrNull())
 	}
 
-	/** Holding OK on a bookmark or a folder, wherever it shows; [move] lets the arrows move it there. */
-	fun markMenu(m: Mark, move: () -> Unit) {
+	/** Holding OK on a bookmark or a folder, wherever it shows; [move] lets the arrows move it there. [tile]: its tile on Home. */
+	fun markMenu(m: Mark, tile: View? = null, move: () -> Unit) {
 		val items = ArrayList<Pair<String, () -> Unit>>()
 		if (m.isFolder) items.add("Open" to { if (screen is BookmarksScreen) openBookmarks(m.id) else openMark(m) })
 		else {
@@ -2136,7 +2146,7 @@ class MainActivity : ComponentActivity() {
 			// no arrows on a touch screen: a place at a time, and the menu stays
 			for ((label, by) in listOf("Move forward a place" to -1, "Move back a place" to 1)) items.add(label to {
 				if (Store.moveMark(m.id, by)) marksChanged()
-				markMenu(m, move)
+				markMenu(m, tile, move)
 			})
 		} else items.add("Move" to move)
 		items.add("Put in a folder" to {
@@ -2156,6 +2166,7 @@ class MainActivity : ComponentActivity() {
 			val n = if (m.isFolder) Store.markCount(m.id) else 0
 			if (n > 0) confirm("Remove “${m.title}”?", if (n == 1) "The bookmark in it goes too." else "The $n bookmarks in it go too.", "Remove") { remove() } else remove()
 		})
+		if (tile != null) items.add("Animation…" to { animationMenu(tile) })
 		choices(m.name, items)
 	}
 
@@ -2536,7 +2547,7 @@ class MainActivity : ComponentActivity() {
 	}
 
 	/** Hold OK on a recently visited site (Home): open it, bookmark it or take it off the list. */
-	fun recentMenu(name: String, title: String, url: String) {
+	fun recentMenu(name: String, title: String, url: String, tile: View) {
 		fun after() {
 			homeView?.refresh()
 			main.post { focusContent() }
@@ -2559,7 +2570,96 @@ class MainActivity : ComponentActivity() {
 				Store.removeHistoryWhere { Uri.parse(it).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") == host }
 				after()
 			},
+			"Animation…" to { animationMenu(tile) },
 		))
+	}
+
+	/** How the chosen tile on Home moves: each choice plays on [tile] at once, and the list stays until Back. */
+	fun animationMenu(tile: View) {
+		val box = dropdown()
+		box.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(8))
+		val head = ui.text("Animation", 18f, palette.text, ui.sansBold)
+		head.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(2))
+		box.addView(head)
+		val hint = ui.text("OK plays it on the tile · Back when it’s right", 12f, palette.text3)
+		hint.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(6))
+		box.addView(hint)
+		val marks = ArrayList<Pair<View, () -> Boolean>>()
+		fun mark() {
+			for ((v, on) in marks) v.visibility = if (on()) View.VISIBLE else View.INVISIBLE
+		}
+		fun play() {
+			homeView?.tileNow(tile)?.let { Shine.show(it, palette.accent) }
+		}
+		fun row(name: String, about: String, end: View, click: () -> Unit): View {
+			val r = LinearLayout(this)
+			r.gravity = Gravity.CENTER_VERTICAL
+			r.background = ui.focusBg(Color.TRANSPARENT, 12f)
+			r.setPadding(ui.dp(14), ui.dp(6), ui.dp(12), ui.dp(6))
+			r.isFocusable = true
+			r.isClickable = true
+			r.setOnClickListener { click() }
+			val texts = LinearLayout(this)
+			texts.orientation = LinearLayout.VERTICAL
+			texts.addView(ui.text(name, 15f, palette.text, ui.sansBold))
+			texts.addView(ui.text(about, 12f, palette.text2).apply {
+				isSingleLine = true
+				ellipsize = TextUtils.TruncateAt.END
+			}, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(2) })
+			r.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+			r.addView(end, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(10) })
+			box.addView(r, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+			return r
+		}
+		fun choice(name: String, about: String, chosen: () -> Boolean, choose: () -> Unit): View {
+			val check = ui.text("✓", 16f, palette.accent, ui.sansBold)
+			marks.add(check to chosen)
+			return row(name, about, check) {
+				choose()
+				mark()
+			}
+		}
+		val styles = Shine.STYLES.mapIndexed { i, s ->
+			choice(s.name, s.about, { prefs.bool(Prefs.KEY_SHINE) && prefs.int(Prefs.KEY_SHINE_STYLE).coerceIn(0, Shine.STYLES.lastIndex) == i }) {
+				prefs.set(Prefs.KEY_SHINE_STYLE, i)
+				prefs.set(Prefs.KEY_SHINE, true)
+				play()
+			}
+		}
+		box.addView(ui.divider())
+		val speed = ui.text("", 14f, palette.accent, ui.sansBold)
+		fun showSpeed() {
+			speed.text = "‹  ${Shine.SPEEDS[prefs.int(Prefs.KEY_SHINE_SPEED).coerceIn(0, Shine.SPEEDS.lastIndex)]}  ›"
+		}
+		fun step(by: Int) {
+			val n = Shine.SPEEDS.size
+			prefs.set(Prefs.KEY_SHINE_SPEED, (prefs.int(Prefs.KEY_SHINE_SPEED).coerceIn(0, n - 1) + by + n) % n)
+			showSpeed()
+			play()
+		}
+		showSpeed()
+		row("Speed", "◀ ▶ change it", speed) { step(1) }.setOnKeyListener { _, code, e ->
+			if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_RIGHT) return@setOnKeyListener false
+			if (e.action == KeyEvent.ACTION_DOWN) step(if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1)
+			true
+		}
+		val off = choice("Off", "The tile only grows a little", { !prefs.bool(Prefs.KEY_SHINE) }) { prefs.set(Prefs.KEY_SHINE, false) }
+		mark()
+		// Beside the tile, not over it (on a narrow screen: under or over it), and the page behind isn't darkened as much.
+		val at = IntArray(2)
+		(homeView?.tileNow(tile) ?: tile).let {
+			it.getLocationInWindow(at)
+			at[0] += it.width / 2
+			at[1] += it.height / 2
+		}
+		val lp = if (narrow) FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, root.height / 2, if (at[1] > root.height / 2) Gravity.TOP else Gravity.BOTTOM)
+		else FrameLayout.LayoutParams(ui.dp(330), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or (if (at[0] > root.width / 2) Gravity.LEFT else Gravity.RIGHT))
+		lp.setMargins(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
+		val scroll = ScrollView(this)
+		scroll.isVerticalScrollBarEnabled = false
+		scroll.addView(box)
+		openPanel(scroll, lp, if (prefs.bool(Prefs.KEY_SHINE)) styles[prefs.int(Prefs.KEY_SHINE_STYLE).coerceIn(0, styles.lastIndex)] else off)
+		panel?.setBackgroundColor(ui.withAlpha(Color.BLACK, 0.12f))
 	}
 
 	/** "Add a bookmark" on Home, in the list and in Settings: its address, then its name. */

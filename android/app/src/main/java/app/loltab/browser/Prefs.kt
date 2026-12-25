@@ -203,6 +203,11 @@ class Prefs(context: Context) {
 		const val KEY_SITE_ZOOM = "siteZoom"
 		const val KEY_MARKS_BAR = "marksBar"
 
+		/** The chosen tile on Home: animated or not, how ([Shine.STYLES]) and how fast ([Shine.SPEEDS]). */
+		const val KEY_SHINE = "shine"
+		const val KEY_SHINE_STYLE = "shineStyle"
+		const val KEY_SHINE_SPEED = "shineSpeed"
+
 		/** "www.example.com" and "example.com" share one size. */
 		fun siteKey(host: String?): String? = host?.lowercase()?.removePrefix("www.")?.takeIf { it.isNotBlank() }
 
@@ -213,6 +218,9 @@ class Prefs(context: Context) {
 			.put(KEY_UI_SCALE, 100) // % for the toolbar, menus and tabs
 			.put(KEY_CLOCK, true)
 			.put(KEY_MARKS_BAR, "all") // the bookmarks bar: all | web (not on Home) | off
+			.put(KEY_SHINE, true)
+			.put(KEY_SHINE_STYLE, 0)
+			.put(KEY_SHINE_SPEED, Shine.NORMAL)
 			// Browsing
 			.put(KEY_SEARCH, "google")
 			.put(KEY_HOME_PAGE, "") // "" = Loltab Home

@@ -42,6 +42,7 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 - **Remote pointer** on TVs: the arrows move a mouse pointer and OK clicks. At the edge of the screen it scrolls the page, and Up at the top takes you to the address bar.
 - Loltab's own screens (Home, Settings, History) are used with just the arrows and OK.
 - Bigger toolbar for TVs and car screens (Settings › Look › Toolbar size). Themes: **Lolish amber**, **Glass**, **Li'Server purple** and **YouTube night**.
+- **The chosen tile on Home moves**: eight animations and four speeds, or off (Settings › Look). Hold OK on a tile, then **Animation…**, to try them on that tile.
 
 ---
 
@@ -72,7 +73,7 @@ In full-screen video: OK plays and pauses, ◀ ▶ jump 10 seconds.
 
 | Section | What's there |
 |---|---|
-| Look | Theme, toolbar size, clock on Home |
+| Look | Theme, toolbar size, clock on Home, how the chosen tile moves and how fast |
 | Bookmarks & page size | Page size on every site, your bookmarks, the bookmarks bar, each bookmark's own size |
 | Browsing | Search engine, home page, desktop sites, text size, open my tabs again, default browser |
 | Ad blocking | On/off, pop-ups, cookie pop-ups (say no, say yes, leave them), each filter list, weekly updates, *Update the lists now*, sites without ad blocking |
