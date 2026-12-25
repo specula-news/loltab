@@ -63,6 +63,9 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 
 	private fun build() {
 		column.removeAllViews()
+		// (the light behind the chosen tile goes past its row)
+		column.clipChildren = false
+		column.clipToPadding = false
 		// Top line: the brand and the clock.
 		val top = LinearLayout(activity)
 		top.gravity = Gravity.CENTER_VERTICAL
@@ -121,6 +124,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		column.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
 		tiles = LinearLayout(activity)
 		tiles.orientation = LinearLayout.VERTICAL
+		tiles.clipChildren = false
 		column.addView(tiles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
 
 		// Recently visited sites (one tile per site, newest first).
@@ -132,6 +136,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		column.addView(rh, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
 		recent = LinearLayout(activity)
 		recent.orientation = LinearLayout.VERTICAL
+		recent.clipChildren = false
 		column.addView(recent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(12) })
 
 		// Loltab Shield.
@@ -185,6 +190,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		views.forEachIndexed { i, tile ->
 			if (i % cols == 0) {
 				row = LinearLayout(activity).also {
+					it.clipChildren = false
 					tiles.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(12) })
 				}
 			}
@@ -222,6 +228,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		items.forEachIndexed { i, (title, url) ->
 			if (i % cols == 0) {
 				row = LinearLayout(activity).also {
+					it.clipChildren = false
 					recent.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(12) })
 				}
 			}
@@ -245,8 +252,10 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 			addState(intArrayOf(), ui.rounded(p.surface, 18f, ui.dp(1), p.border))
 		}
 		t.setOnFocusChangeListener { v, has ->
-			v.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f).setDuration(120).start()
+			v.translationZ = if (has) ui.dp(8).toFloat() else 0f
+			Shine.focus(v, has, 1.08f, p.accent)
 		}
+		Shine.prepare(t, t, ui.dp(18).toFloat())
 		return t
 	}
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Draws Loltab's launcher icon and Android TV banner as Android vector drawables.
+"""Draws Loltab's launcher icon as an Android vector drawable (the Android TV tile: banner.py).
 
 The icon is the Lolish family icon: the dark rounded tile, the amber Fraunces "L" and the green
 dot, exactly as Loltube has them, with a blue globe where Loltube has its play badge.
 
     pip install fonttools cairosvg
-    python3 tools/art.py            # writes the drawables and docs/icon.png, docs/banner.png
+    python3 tools/art.py            # writes the drawable and docs/icon.png
 
 The fonts (DM Sans, Fraunces; SIL Open Font License) come from Lolish's Project. They are
 downloaded into tools/fonts the first time.
@@ -171,54 +171,19 @@ def write_icon():
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">{svg_paths()}</svg>'
 
 
-def write_banner():
-    # Same layout as Loltube's banner: an 88-unit tile on the left, the name in DM Sans Bold.
-    tile, tx, ty = 88.0, 34.0, 46.0
-    s = tile / 108.0
-    # Loltube's name is set at 50 units; keep that unless "Loltab" would run past x = 302.
-    dm = font("dmsans_bold")
-    _, unit_width = text_path(dm, "Loltab", 0.0, 0.0, 1.0)
-    size = min(50.0, (302.0 - 139.0) / unit_width)
-    word, width = text_path(dm, "Loltab", 139.0, 106.0, size)
-    xml = (
-        HEADER
-        + '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        + '\txmlns:aapt="http://schemas.android.com/aapt"\n'
-        + '\tandroid:width="320dp"\n\tandroid:height="180dp"\n'
-        + '\tandroid:viewportWidth="320"\n\tandroid:viewportHeight="180">\n'
-        + f'\t<path android:fillColor="{argb(BG)}" android:pathData="M0,0h320v180h-320z" />\n'
-        + f'\t<group android:translateX="{tx}" android:translateY="{ty}" android:scaleX="{s:.5f}" android:scaleY="{s:.5f}">\n'
-        + vector_paths("\t\t")
-        + "\n\t</group>\n"
-        + f'\t<path android:fillColor="{argb(CREAM)}" android:pathData="{word}" />\n'
-        + "</vector>\n"
-    )
-    with open(os.path.join(DRAWABLE, "banner.xml"), "w") as f:
-        f.write(xml)
-    assert 139 + width <= 302.5, "the name is too wide for the banner"
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">'
-        f'<rect width="320" height="180" fill="{BG}"/>'
-        f'<g transform="translate({tx},{ty}) scale({s})">{svg_paths()}</g>'
-        f'<path fill="{CREAM}" d="{word}"/></svg>'
-    )
-
-
 def main():
     os.makedirs(DRAWABLE, exist_ok=True)
     os.makedirs(DOCS, exist_ok=True)
     icon_svg = write_icon()
-    banner_svg = write_banner()
     with open(os.path.join(DOCS, "icon.svg"), "w") as f:
         f.write(icon_svg)
     try:
         import cairosvg
 
         cairosvg.svg2png(bytestring=icon_svg.encode(), write_to=os.path.join(DOCS, "icon.png"), output_width=432, output_height=432)
-        cairosvg.svg2png(bytestring=banner_svg.encode(), write_to=os.path.join(DOCS, "banner.png"), output_width=960, output_height=540)
     except ImportError:
         print("cairosvg not installed: skipped the PNG previews")
-    print("Wrote ic_launcher.xml, banner.xml and the previews.")
+    print("Wrote ic_launcher.xml and the previews.")
 
 
 if __name__ == "__main__":

@@ -109,7 +109,7 @@ npm install && npx playwright install chromium
 npm test
 ```
 
-`tools/art.py` draws the icon and TV banner, and `tools/icons.py` draws the toolbar icons.
+`tools/art.py` draws the icon, `tools/banner.py` the TV tile (the same look for all our apps), and `tools/icons.py` draws the toolbar icons.
 
 ## Credits and license
 
