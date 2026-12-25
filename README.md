@@ -32,6 +32,7 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 - **Sign in to sync** (the three dots): scan a QR code and say yes on your phone, and this TV is signed in to your Li'Server. Your settings and bookmarks are then the same on all your TVs. With **Continue with Google** on the phone, the bookmarks that Chrome keeps in your Google account come too (Google packs them, some minutes the first time) and follow once a day; those of Edge come through a small add-on that Li'Server gives you. What you rename, move or remove in Loltab stays that way.
 - Bookmarks can also come from a file (Settings › Bookmarks & page size): the one a browser exports, or the ZIP file from Google.
 - **Page size in one press**: the magnifier in the toolbar makes the site bigger or smaller at once (◀ ▶), without reloading, and remembers it for that site.
+- **With LolHome** (our home screen for the TV): a video you watched in full screen on a page is under Continue watching there, and goes on where you were. Never from private tabs, only on this TV, and it goes away with the history. Settings › Updates & about installs LolHome, Lolflix and LolTube.
 - Tabs, history, search suggestions from your history and bookmarks, desktop sites, downloads, full-screen video, file uploads.
 - Search with Google, DuckDuckGo, Brave Search, Startpage, Bing or Ecosia.
 - Can be your **default browser** on a phone.

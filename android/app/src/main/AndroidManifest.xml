@@ -23,6 +23,9 @@
 		<!-- Lolflix (both builds): it shares the Li'Server address that updates come from. -->
 		<package android:name="is.xyz.mpv" />
 		<package android:name="app.lumen.player" />
+		<!-- Our other apps: Settings, Updates & about installs and opens them; LolHome gets what you were watching. -->
+		<package android:name="app.loltube.tv" />
+		<package android:name="app.lolhome.tv" />
 		<intent>
 			<action android:name="android.intent.action.VIEW" />
 			<category android:name="android.intent.category.BROWSABLE" />
@@ -58,6 +61,13 @@
 				<category android:name="android.intent.category.APP_BROWSER" />
 			</intent-filter>
 
+			<!-- Going on with a video from LolHome (not for web pages: no BROWSABLE). -->
+			<intent-filter>
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<data android:scheme="loltab" android:host="go" />
+			</intent-filter>
+
 			<!-- Loltab can be your default browser. -->
 			<intent-filter>
 				<action android:name="android.intent.action.VIEW" />
@@ -80,6 +90,15 @@
 		<receiver
 			android:name=".InstallReceiver"
 			android:exported="false" />
+
+		<!-- LolHome asks what you were watching. -->
+		<receiver
+			android:name=".ForHomeReceiver"
+			android:exported="true">
+			<intent-filter>
+				<action android:name="app.lolish.action.CONTINUE" />
+			</intent-filter>
+		</receiver>
 
 		<!-- "Sync all my apps now" in Lolflix or LolTube: Loltab syncs its settings with Li'Server too. -->
 		<receiver

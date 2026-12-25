@@ -16,6 +16,7 @@ class LoltabApp : Application() {
 		prefs = Prefs(this)
 		Stats.init(this)
 		Store.init(this)
+		ForHome.init(this)
 		Reports.init(this)
 		registerActivityLifecycleCallbacks(InUse(Reports::hello))
 		LiSync.init(this, prefs)

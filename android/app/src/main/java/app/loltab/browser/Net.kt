@@ -147,9 +147,15 @@ object Net {
 
 	/**
 	 * The newest release of [repo] ("owner/name"), or null when there is none yet: from Li'Server first
-	 * ([UpdateServer]), from GitHub (its backup) when Li'Server has none or can't be reached.
+	 * ([UpdateServer]), from GitHub (its backup) when Li'Server has none or can't be reached. "liserver/<project>" is
+	 * only on Li'Server.
 	 */
 	fun latestRelease(repo: String): Release? {
+		if (repo.startsWith("liserver/")) {
+			val server = UpdateServer.base ?: throw IOException("Only your Li'Server has it, and no Li'Server is known here")
+			val (code, body) = get("$server/releases/${repo.substringAfter('/')}/latest.json", update = true)
+			return if (code in 200..299) parseRelease(body, "Li'Server") else null
+		}
 		UpdateServer.base?.let { server ->
 			try {
 				val (code, body) = get("$server/gh/repos/$repo/releases/latest", "application/vnd.github+json", update = true)

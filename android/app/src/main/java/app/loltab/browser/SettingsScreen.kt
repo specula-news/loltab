@@ -760,6 +760,8 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 				}
 			}
 		}
+		header("Your other apps")
+		OurApps.ALL.forEach { otherApp(it) }
 		header("What Loltab has done for you")
 		val st = Stats.toJson()
 		note("${HomeView.fmt(st.optLong("blocked"))} ads and trackers blocked · ${HomeView.fmt(st.optLong("popups"))} pop-ups stopped · " +
@@ -772,6 +774,39 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		header("Thanks to")
 		note("EasyList, EasyPrivacy, Peter Lowe, Frellwit, URLhaus and AdGuard for the filter lists · cookie pop-ups are answered by autoconsent, © DuckDuckGo (Mozilla Public License 2.0) · SponsorBlock by Ajay Ramachandran and its community · " +
 			"the YouTube ad removal follows uBlock Origin, TizenTube and Loltube · DM Sans and Fraunces (SIL Open Font License) · Material Icons and ZXing (Apache 2.0).")
+	}
+
+	/** One of our other apps: which version is here, and Install, Update or Open. */
+	private fun otherApp(app: OurApp) {
+		var newest: Release? = null
+		var checked = false
+		lateinit var v: RowViews
+		fun show() {
+			val (status, button) = OurApps.state(OurApps.installed(activity, app)?.second, newest?.version, checked)
+			v.detail.text = "${app.about} · $status"
+			v.value.text = button
+		}
+		v = action(app.name, app.about, "") {
+			val here = OurApps.installed(activity, app)
+			val r = newest
+			when {
+				r != null && (here == null || Net.isNewer(r.version, here.second)) -> activity.installOther(app, r) { said -> if (said != null) v.value.text = said else show() }
+				here != null -> if (!OurApps.open(activity, here.first)) activity.toast("${app.name} can’t be opened")
+				else -> activity.toast(if (checked) "The newest ${app.name} couldn’t be looked up" else "Looking for the newest ${app.name}…")
+			}
+		}
+		show()
+		activity.background({
+			activity.updateServerStatus()
+			OurApps.latest(app)
+		}, {
+			checked = true
+			show()
+		}) { r ->
+			newest = r
+			checked = true
+			show()
+		}
 	}
 
 	/** Update download progress. */

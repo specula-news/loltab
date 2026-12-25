@@ -108,11 +108,13 @@ object Store {
 	/** Takes away every entry whose address [match] says yes to. */
 	fun removeHistoryWhere(match: (String) -> Boolean) {
 		synchronized(history) { history.removeAll { match(it.optString("url")) } }
+		ForHome.forget(match)
 		saveHistorySoon()
 	}
 
 	fun clearHistory() {
 		synchronized(history) { history.clear() }
+		ForHome.forget { true }
 		saveHistorySoon()
 	}
 

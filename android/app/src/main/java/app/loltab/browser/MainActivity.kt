@@ -244,6 +244,7 @@ class MainActivity : ComponentActivity() {
 	override fun onPause() {
 		resumed = false
 		main.removeCallbacks(lookAtBrowsers)
+		if (customView != null) noteWatched(tell = true)
 		current?.webViewOrNull?.onPause()
 		saveSession()
 		Stats.save()
@@ -1563,10 +1564,60 @@ class MainActivity : ComponentActivity() {
 		window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 		view.isFocusable = true
 		view.requestFocus()
+		watchedSince = SystemClock.elapsedRealtime()
+		main.removeCallbacks(noteWatching)
+		main.postDelayed(noteWatching, WATCHED_MS)
+	}
+
+	// What you watch in full screen, for the home screen's Continue watching ([ForHome]): not from private tabs.
+	private var watchedSince = 0L
+	private val noteWatching: Runnable = object : Runnable {
+		override fun run() {
+			if (customView == null) return
+			noteWatched(tell = false)
+			main.postDelayed(this, 30_000)
+		}
+	}
+
+	private fun noteWatched(tell: Boolean) {
+		val t = current ?: return
+		val w = t.webViewOrNull ?: return
+		if (t.incognito || t.onHome || SystemClock.elapsedRealtime() - watchedSince < WATCHED_MS) return
+		val url = t.url
+		val title = t.title
+		w.evaluateJavascript(ForHome.STATE) { r ->
+			ForHome.watched(url, title, r)
+			if (tell) ForHome.tellSoon()
+		}
+	}
+
+	/** Goes on with a video from the home screen: its page (or the tab that still has it), and there to where you were. */
+	private fun goOn(g: ForHome.GoOn) {
+		val open = tabs.firstOrNull { it.url == g.url && !it.incognito }
+		val c = current
+		if (open != null) switchTo(open)
+		else if (c != null && c.onHome && c.webViewOrNull?.canGoBack() != true) c.load(g.url)
+		else newTab(g.url, foreground = true)
+		if (g.t <= 0 || g.d <= 0) return
+		val tab = current ?: return
+		val until = SystemClock.elapsedRealtime() + 3 * 60_000
+		val js = ForHome.seek(g.t, g.d)
+		main.postDelayed(object : Runnable {
+			override fun run() {
+				if (isDestroyed || current !== tab || SystemClock.elapsedRealtime() > until) return
+				val again = this
+				val w = tab.webViewOrNull
+				// (only on that page: a video on the next one is another)
+				if (w == null || tab.url != g.url) main.postDelayed(again, 1_500)
+				else w.evaluateJavascript(js) { r -> if (r?.contains("wait") != false) main.postDelayed(again, 1_500) }
+			}
+		}, 1_500)
 	}
 
 	fun hideFullscreen() {
 		val holder = fullscreenHolder ?: return
+		noteWatched(tell = true)
+		main.removeCallbacks(noteWatching)
 		root.removeView(holder)
 		holder.removeAllViews()
 		seekBubble = null
@@ -1712,6 +1763,10 @@ class MainActivity : ComponentActivity() {
 
 	private fun handleIntent(intent: Intent?): Boolean {
 		intent ?: return false
+		ForHome.goOn(intent.data)?.let {
+			goOn(it)
+			return true
+		}
 		val url: String? = when (intent.action) {
 			Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
 			Intent.ACTION_WEB_SEARCH, Intent.ACTION_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { toUrl(it) }
@@ -2638,6 +2693,28 @@ class MainActivity : ComponentActivity() {
 
 	private val installing = AtomicBoolean()
 
+	/** Downloads and installs one of our other apps; [say] gets what to write on its row, or null when it is over. */
+	fun installOther(app: OurApp, release: Release, say: (String?) -> Unit) {
+		val file = app.files(release, OurApps.installed(this, app)?.first).firstOrNull() ?: return toast("${app.name} has no file to install")
+		if (!Installer.canInstall(this)) {
+			toast("Allow Loltab to install apps, then press Install again")
+			openInstallPermission()
+			return
+		}
+		if (!installing.compareAndSet(false, true)) return
+		Thread {
+			try {
+				val apk = Installer.download(this, app.name.lowercase(), file.url, file.size) { percent, _, _ -> runOnUiThread { say("$percent%") } }
+				Installer.install(this, apk, ownPackage = false)
+			} catch (e: Exception) {
+				toast("${app.name}: ${e.message}")
+				Reports.problem("install failed", "${app.name}: ${e.message}")
+			}
+			installing.set(false)
+			runOnUiThread { say(null) }
+		}.start()
+	}
+
 	fun installUpdateFromUi() {
 		// OK pressed twice: two downloads wrote the same file at once, and Android refused it.
 		if (!installing.compareAndSet(false, true)) return
@@ -2690,6 +2767,8 @@ class MainActivity : ComponentActivity() {
 	}
 
 	companion object {
+		/** Watched at least this long in full screen: something to go on with. */
+		private const val WATCHED_MS = 45_000L
 		/** Menu › Page size: Bigger / Smaller go through these. */
 		private val ZOOM_STEPS = listOf(50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200)
 
