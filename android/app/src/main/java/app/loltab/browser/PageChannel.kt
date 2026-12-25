@@ -131,23 +131,6 @@ object PageChannel {
 				tab.load(url)
 				null
 			}
-			"favorites" -> ok(Store.favoritesJson())
-			"favorites.add" -> ui {
-				Store.addFavorite(args.optString("title"), args.optString("url"))
-				Store.favoritesJson()
-			}
-			"favorites.remove" -> ui {
-				Store.removeFavorite(args.optString("url"))
-				Store.favoritesJson()
-			}
-			"favorites.rename" -> ui {
-				Store.renameFavorite(args.optString("url"), args.optString("title"))
-				Store.favoritesJson()
-			}
-			"favorites.move" -> ui {
-				Store.moveFavorite(args.optString("url"), args.optInt("by"))
-				Store.favoritesJson()
-			}
 			"history" -> bg { Store.historyJson(args.optString("query"), args.optInt("limit", 300)) }
 			"history.remove" -> bg {
 				Store.removeHistory(args.optString("url"))

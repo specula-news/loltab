@@ -173,6 +173,7 @@ class Prefs(context: Context) {
 		const val KEY_HOME_PAGE = "homePage"
 		const val KEY_ADBLOCK = "adblock"
 		const val KEY_POPUPS = "blockPopups"
+		const val KEY_COOKIES = "cookiePopups"
 		const val KEY_LISTS = "lists"
 		const val KEY_LISTS_AUTO = "listsAuto"
 		const val KEY_LISTS_UPDATED = "listsUpdated"
@@ -200,6 +201,7 @@ class Prefs(context: Context) {
 		const val KEY_CLOCK = "clock"
 		const val KEY_PAGE_ZOOM = "pageZoom"
 		const val KEY_SITE_ZOOM = "siteZoom"
+		const val KEY_MARKS_BAR = "marksBar"
 
 		/** "www.example.com" and "example.com" share one size. */
 		fun siteKey(host: String?): String? = host?.lowercase()?.removePrefix("www.")?.takeIf { it.isNotBlank() }
@@ -210,6 +212,7 @@ class Prefs(context: Context) {
 			.put(KEY_THEME, "amber") // amber | glass | purple | youtube
 			.put(KEY_UI_SCALE, 100) // % for the toolbar, menus and tabs
 			.put(KEY_CLOCK, true)
+			.put(KEY_MARKS_BAR, "all") // the bookmarks bar: all | web (not on Home) | off
 			// Browsing
 			.put(KEY_SEARCH, "google")
 			.put(KEY_HOME_PAGE, "") // "" = Loltab Home
@@ -221,6 +224,7 @@ class Prefs(context: Context) {
 			// Ad blocking
 			.put(KEY_ADBLOCK, true)
 			.put(KEY_POPUPS, true)
+			.put(KEY_COOKIES, "reject") // cookie pop-ups: reject (yes where there is no "no") | accept | off
 			.put(KEY_LISTS, JSONObject().apply { for (l in FilterLists.ALL) put(l.id, l.on) })
 			.put(KEY_LISTS_AUTO, true)
 			.put(KEY_LISTS_UPDATED, 0L)

@@ -1,12 +1,11 @@
 package app.loltab.browser
 
 import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -40,6 +39,10 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	private lateinit var updateTitle: TextView
 	private lateinit var updateButton: TextView
 	private var firstTile: View? = null
+	private var cols = 6
+
+	/** The bookmark the arrows are moving now. */
+	private var moving: String? = null
 	private val tick = object : Runnable {
 		override fun run() {
 			clock.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
@@ -114,7 +117,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		val head = LinearLayout(activity)
 		head.gravity = Gravity.CENTER_VERTICAL
 		head.addView(ui.text("Bookmarks", 18f, p.text, ui.sansBold))
-		head.addView(ui.text("   Hold OK on one to rename, move or remove it", 12f, p.text3))
+		head.addView(ui.text("   Hold OK on one to rename, move, put in a folder or remove it", 12f, p.text3))
 		column.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(26) })
 		tiles = LinearLayout(activity)
 		tiles.orientation = LinearLayout.VERTICAL
@@ -163,30 +166,41 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	fun focusFirst(): Boolean = (firstTile ?: search).requestFocus()
 
 	private fun buildTiles() {
-		val hadFocus = tiles.findFocus() != null
+		val had = tiles.findFocus()
+		val hadTag = had?.tag
+		val old = tileViews()
+		val hadAt = old.indexOf(had)
 		tiles.removeAllViews()
 		firstTile = null
-		val favs = Store.favoritesJson()
 		val screenDp = resources.configuration.screenWidthDp / ui.scale
-		val cols = max(2, ((screenDp - 72) / 150).toInt())
+		cols = max(2, ((screenDp - 72) / 150).toInt())
+		// The first rows of the bookmarks bar; with hundreds of them the rest is one press away.
+		val all = Store.marks()
+		val marks = all.take(cols * MAX_ROWS - 2)
+		val views = ArrayList<View>()
+		for (m in marks) views.add(markTile(m))
+		if (all.size > marks.size) views.add(plainTile(R.drawable.ic_star, "All ${Store.markCount()} bookmarks") { activity.openBookmarks() })
+		views.add(plainTile(R.drawable.ic_add, "Add a bookmark") { activity.addBookmarkByHand() })
 		var row: LinearLayout? = null
-		val count = favs.length() + 1
-		for (i in 0 until count) {
+		views.forEachIndexed { i, tile ->
 			if (i % cols == 0) {
 				row = LinearLayout(activity).also {
 					tiles.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(12) })
 				}
 			}
-			val tile = if (i < favs.length()) {
-				val f = favs.optJSONObject(i) ?: JSONObject()
-				bookmarkTile(f.optString("title"), f.optString("url"))
-			} else addTile()
-			if (firstTile == null) firstTile = tile
 			row?.addView(tile, LinearLayout.LayoutParams(0, ui.dp(116), 1f).apply { if (i % cols != 0) marginStart = ui.dp(12) })
 		}
-		val rest = (cols - count % cols) % cols
+		firstTile = views.first()
+		val rest = (cols - views.size % cols) % cols
 		repeat(rest) { row?.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(12) }) }
-		if (hadFocus) firstTile?.requestFocus()
+		// The selection stays on the same bookmark, or on the one that took its place.
+		if (had != null) (views.firstOrNull { it.tag != null && it.tag == hadTag } ?: views[hadAt.coerceIn(0, views.size - 1)]).requestFocus()
+	}
+
+	private fun tileViews(): List<View> {
+		val out = ArrayList<View>()
+		for (i in 0 until tiles.childCount) (tiles.getChildAt(i) as? ViewGroup)?.let { r -> for (j in 0 until r.childCount) if (r.getChildAt(j).isFocusable) out.add(r.getChildAt(j)) }
+		return out
 	}
 
 	/** The sites visited last: one per site (the newest page of it), up to two rows. */
@@ -213,7 +227,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 			}
 			val host = Uri.parse(url).host.orEmpty().removePrefix("www.")
 			// a page title is long ("Article – Site"); the site's name fits the tile better
-			val tile = bookmarkTile(host, url, recentTile = true, longTitle = title)
+			val tile = recentTile(host, url, title)
 			row?.addView(tile, LinearLayout.LayoutParams(0, ui.dp(116), 1f).apply { if (i % cols != 0) marginStart = ui.dp(12) })
 		}
 		val rest = (cols - items.size % cols) % cols
@@ -236,15 +250,13 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		return t
 	}
 
-	private fun bookmarkTile(title: String, url: String, recentTile: Boolean = false, longTitle: String = ""): View {
+	/** A picture and a name under it. */
+	private fun tile(icon: View, name: String): FrameLayout {
 		val t = tileFrame()
 		val inner = LinearLayout(activity)
 		inner.orientation = LinearLayout.VERTICAL
 		inner.gravity = Gravity.CENTER
 		inner.setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(10))
-		val host = Uri.parse(url).host.orEmpty()
-		val name = title.ifBlank { host.removePrefix("www.") }
-		val icon = iconFor(host, name)
 		inner.addView(icon, LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)))
 		val label = ui.text(name, 14f, p.text, ui.sansBold)
 		label.isSingleLine = true
@@ -252,56 +264,83 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 		label.gravity = Gravity.CENTER
 		inner.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
 		t.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-		t.contentDescription = if (recentTile && longTitle.isNotBlank()) "$name, $longTitle" else name
+		t.contentDescription = name
+		return t
+	}
+
+	private fun markTile(m: Mark): View {
+		val t = tile(if (m.isFolder) MarkIcon.folder(activity, ui) else MarkIcon.site(activity, ui, Uri.parse(m.url).host.orEmpty(), m.title, 22f, frame = true), m.title)
+		t.tag = m.id
+		if (moving == m.id) t.background = ui.rounded(p.accentDim, 18f, ui.dp(3), p.green)
+		t.setOnClickListener { activity.openMark(m) }
+		t.setOnLongClickListener {
+			if (moving == null) activity.markMenu(m) { startMoving(m.id) }
+			true
+		}
+		t.setOnKeyListener { _, code, e -> movingKey(m.id, code, e) }
+		return t
+	}
+
+	private fun recentTile(name: String, url: String, title: String): View {
+		val t = tile(MarkIcon.site(activity, ui, Uri.parse(url).host.orEmpty(), name, 22f, frame = true), name)
+		if (title.isNotBlank()) t.contentDescription = "$name, $title"
 		t.setOnClickListener { activity.go(url) }
 		t.setOnLongClickListener {
-			if (recentTile) activity.recentMenu(name, longTitle, url) else activity.bookmarkMenu(name, url)
+			activity.recentMenu(name, title, url)
 			true
 		}
 		return t
 	}
 
-	private fun addTile(): View {
-		val t = tileFrame()
-		val inner = LinearLayout(activity)
-		inner.orientation = LinearLayout.VERTICAL
-		inner.gravity = Gravity.CENTER
-		val plus = ImageView(activity)
-		plus.setImageResource(R.drawable.ic_add)
-		plus.imageTintList = ColorStateList.valueOf(p.accent)
-		inner.addView(plus, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
-		inner.addView(ui.text("Add a bookmark", 14f, p.text2, ui.sansBold).apply { gravity = Gravity.CENTER },
-			LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
-		t.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-		t.contentDescription = "Add a bookmark"
-		t.setOnClickListener { activity.addBookmarkByHand() }
+	private fun plainTile(icon: Int, name: String, onClick: () -> Unit): View {
+		val i = ImageView(activity)
+		i.setImageResource(icon)
+		i.imageTintList = ColorStateList.valueOf(p.accent)
+		i.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+		val t = tile(i, name)
+		t.tag = name
+		t.setOnClickListener { onClick() }
 		return t
 	}
 
-	/** The site's icon (saved when you visited it), else its first letter on a colour of its own. */
-	private fun iconFor(host: String, name: String): View {
-		val bmp = Store.icon(host)
-		if (bmp != null) {
-			val i = ImageView(activity)
-			i.setImageBitmap(bmp)
-			i.scaleType = ImageView.ScaleType.FIT_CENTER
-			i.background = ui.rounded(p.surface2, 12f)
-			val pad = ui.dp(6)
-			i.setPadding(pad, pad, pad, pad)
-			return i
-		}
-		val letter = ui.text(name.trim().take(1).uppercase().ifEmpty { "?" }, 22f, Color.WHITE, ui.sansBold)
-		letter.gravity = Gravity.CENTER
-		val d = GradientDrawable()
-		d.cornerRadius = ui.dp(12).toFloat()
-		d.setColor(letterColor(host.ifEmpty { name }))
-		letter.background = d
-		return letter
+	// ── Moving a tile with the arrows ────────────────────────────────────────────────────────
+	val isMoving: Boolean get() = moving != null
+
+	private fun startMoving(id: String) {
+		moving = id
+		buildTiles()
+		tileViews().firstOrNull { it.tag == id }?.requestFocus()
+		activity.toast("The arrows move it · OK when it’s right")
 	}
 
-	private fun letterColor(key: String): Int {
-		val colors = intArrayOf(0xFFD9822B.toInt(), 0xFF3F8FD2.toInt(), 0xFF8E5BD8.toInt(), 0xFF2EA37A.toInt(), 0xFFD8505C.toInt(), 0xFF4FA8B8.toInt(), 0xFFB98A2E.toInt())
-		return colors[(key.hashCode() and 0x7fffffff) % colors.size]
+	fun stopMoving(): Boolean {
+		if (moving == null) return false
+		moving = null
+		buildTiles()
+		return true
+	}
+
+	private fun movingKey(id: String, code: Int, e: KeyEvent): Boolean {
+		if (moving != id) return false
+		val down = e.action == KeyEvent.ACTION_DOWN
+		val by = when (code) {
+			KeyEvent.KEYCODE_DPAD_LEFT -> -1
+			KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+			KeyEvent.KEYCODE_DPAD_UP -> -cols
+			KeyEvent.KEYCODE_DPAD_DOWN -> cols
+			KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BACK -> {
+				if (!down) {
+					stopMoving()
+					activity.marksChanged()
+				}
+				return true
+			}
+			else -> return false
+		}
+		val shown = tileViews().count { it.tag != null } // (the last tiles are not bookmarks)
+		val at = Store.marks().indexOfFirst { it.id == id }
+		if (down && at + by in 0 until shown && Store.moveMark(id, by)) buildTiles()
+		return true
 	}
 
 	private fun buildStats(st: JSONObject) {
@@ -362,6 +401,8 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	}
 
 	companion object {
+		private const val MAX_ROWS = 6
+
 		fun fmt(n: Long): String = String.format("%,d", n).replace(',', ' ')
 
 		fun duration(seconds: Long): String = when {

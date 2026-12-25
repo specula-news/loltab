@@ -8,13 +8,13 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
-/** History, Home's tiles (favorites) and site icons, kept as small files in Loltab's storage. */
+/** History, your bookmarks ([Marks]: the bookmarks bar, Home's tiles) and site icons, kept as small files in Loltab's storage. */
 object Store {
 	private const val MAX_HISTORY = 2000
 	private val io = Executors.newSingleThreadExecutor()
 	private lateinit var dir: File
 	private val history = ArrayList<JSONObject>() // newest first: {url, title, time}
-	private var favorites = JSONArray()
+	private val marks = Marks()
 	@Volatile
 	private var historySavePending = false
 
@@ -33,23 +33,23 @@ object Store {
 				// no history yet
 			}
 		}
-		favorites = try {
-			JSONArray(File(dir, "favorites.json").readText())
-		} catch (e: Exception) {
-			defaultFavorites()
-		}
+		marks.load(
+			try {
+				marksOf(JSONArray(File(dir, "favorites.json").readText()))
+			} catch (e: Exception) {
+				defaultFavorites()
+			}
+		)
 	}
 
-	private fun defaultFavorites(): JSONArray = JSONArray().apply {
-		for ((t, u) in listOf(
-			"YouTube" to "https://www.youtube.com/",
-			"Google" to "https://www.google.com/",
-			"Wikipedia" to "https://www.wikipedia.org/",
-			"Reddit" to "https://www.reddit.com/",
-			"SVT Play" to "https://www.svtplay.se/",
-			"GitHub" to "https://github.com/",
-		)) put(JSONObject().put("title", t).put("url", u))
-	}
+	private fun defaultFavorites(): List<Mark> = listOf(
+		"YouTube" to "https://www.youtube.com/",
+		"Google" to "https://www.google.com/",
+		"Wikipedia" to "https://www.wikipedia.org/",
+		"Reddit" to "https://www.reddit.com/",
+		"SVT Play" to "https://www.svtplay.se/",
+		"GitHub" to "https://github.com/",
+	).map { (t, u) -> Mark("", t, u, "") }
 
 	// ── History ──────────────────────────────────────────────────────────────────────────────
 	fun addHistory(url: String, title: String?) {
@@ -113,11 +113,11 @@ object Store {
 		val q = text.trim().lowercase()
 		if (q.isEmpty()) return emptyList()
 		val out = LinkedHashMap<String, String>()
-		val favs = favoritesJson()
-		for (i in 0 until favs.length()) {
-			val f = favs.optJSONObject(i) ?: continue
-			val u = f.optString("url")
-			if (u.lowercase().contains(q) || f.optString("title").lowercase().contains(q)) out[u] = f.optString("title")
+		synchronized(this) {
+			for (m in marks.all) {
+				if (out.size >= limit) break
+				if (!m.isFolder && (m.url.lowercase().contains(q) || m.title.lowercase().contains(q))) out[m.url] = m.title
+			}
 		}
 		synchronized(history) {
 			for (h in history) {
@@ -147,75 +147,96 @@ object Store {
 		}
 	}
 
-	// ── Favorites (Home's tiles) ─────────────────────────────────────────────────────────────
-	fun favoritesJson(): JSONArray = synchronized(this) { JSONArray(favorites.toString()) }
+	// ── Bookmarks ────────────────────────────────────────────────────────────────────────────
+	/** What lies in [folder] ("" = the bookmarks bar), in order. */
+	fun marks(folder: String = ""): List<Mark> = synchronized(this) { marks.inside(folder) }
 
-	fun isFavorite(url: String): Boolean = synchronized(this) {
-		(0 until favorites.length()).any { favorites.optJSONObject(it)?.optString("url") == url }
+	fun mark(id: String): Mark? = synchronized(this) { marks.byId(id) }
+
+	fun markOf(url: String): Mark? = synchronized(this) { marks.byUrl(url) }
+
+	/** Every folder with how deep it lies. */
+	fun folders(): List<Pair<Mark, Int>> = synchronized(this) { marks.folders() }
+
+	/** The folders from the bar down to [folder]. */
+	fun folderPath(folder: String): List<Mark> = synchronized(this) { marks.path(folder) }
+
+	/** Bookmarks in all, or in [folder] and the folders in it. */
+	fun markCount(folder: String? = null): Int = synchronized(this) { if (folder == null) marks.count else marks.countIn(folder) }
+
+	fun isFavorite(url: String): Boolean = markOf(url) != null
+
+	/** The bookmark with this address, made when there is none yet. */
+	fun addFavorite(title: String, url: String, folder: String = ""): Mark = synchronized(this) {
+		marks.byUrl(url) ?: marks.add(title, url, folder).also { saveMarks() }
 	}
 
-	fun addFavorite(title: String, url: String) {
+	fun addFolder(title: String, folder: String = ""): Mark = synchronized(this) { marks.addFolder(title, folder).also { saveMarks() } }
+
+	fun removeMark(id: String) = change { marks.remove(id) }
+
+	fun renameMark(id: String, title: String) = change { marks.rename(id, title) }
+
+	fun setMarkUrl(id: String, url: String) = change { marks.setUrl(id, url) }
+
+	/** [by] places on among its neighbours; false = there was no room that way. */
+	fun moveMark(id: String, by: Int): Boolean = change { marks.move(id, by) }
+
+	/** Into another folder ("" = the bookmarks bar); false = that can't be. */
+	fun putMark(id: String, folder: String): Boolean = change { marks.put(id, folder) }
+
+	private fun change(what: () -> Boolean): Boolean = synchronized(this) { what().also { if (it) saveMarks() } }
+
+	private fun marksOf(a: JSONArray): List<Mark> {
+		val out = ArrayList<Mark>()
+		for (i in 0 until a.length()) {
+			val o = a.optJSONObject(i) ?: continue
+			val url = o.optString("url")
+			if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) continue
+			if (url.isEmpty() && o.optString("title").isBlank()) continue
+			out.add(Mark(o.optString("id"), o.optString("title"), url, o.optString("folder")))
+		}
+		return out
+	}
+
+	/** All of them with their folders and order, for Li'Server and the file. */
+	fun marksJson(): JSONArray = synchronized(this) {
+		val out = JSONArray()
+		for (m in marks.all) {
+			val o = JSONObject().put("id", m.id).put("title", m.title)
+			if (!m.isFolder) o.put("url", m.url)
+			if (m.folder.isNotEmpty()) o.put("folder", m.folder)
+			out.put(o)
+		}
+		out
+	}
+
+	/** Name and address only, no folders: what Loltab 1.0.16 and older understand. */
+	fun plainMarksJson(): JSONArray = synchronized(this) {
+		val out = JSONArray()
+		for (m in marks.all) if (!m.isFolder) out.put(JSONObject().put("title", m.title).put("url", m.url))
+		out
+	}
+
+	/** All bookmarks at once (from Li'Server), with their folders. */
+	fun replaceMarks(a: JSONArray) {
+		val items = marksOf(a)
 		synchronized(this) {
-			for (i in 0 until favorites.length()) if (favorites.optJSONObject(i)?.optString("url") == url) return
-			favorites.put(JSONObject().put("title", title.ifBlank { url.substringAfter("://").substringBefore('/') }).put("url", url))
-			saveFavorites()
+			marks.load(items)
+			saveMarks()
 		}
 	}
 
-	fun removeFavorite(url: String) {
+	/** All bookmarks at once from an older Loltab: name and address, without folders. */
+	fun takePlainMarks(list: List<Pair<String, String>>) {
 		synchronized(this) {
-			val out = JSONArray()
-			for (i in 0 until favorites.length()) {
-				val f = favorites.optJSONObject(i) ?: continue
-				if (f.optString("url") != url) out.put(f)
-			}
-			favorites = out
-			saveFavorites()
+			marks.takePlain(list)
+			saveMarks()
 		}
 	}
 
-	fun renameFavorite(url: String, title: String) {
-		synchronized(this) {
-			for (i in 0 until favorites.length()) {
-				val f = favorites.optJSONObject(i) ?: continue
-				if (f.optString("url") == url && title.isNotBlank()) f.put("title", title.trim())
-			}
-			saveFavorites()
-		}
-	}
-
-	/** Moves a tile one place left (-1) or right (+1). */
-	fun moveFavorite(url: String, by: Int) {
-		synchronized(this) {
-			val list = ArrayList<JSONObject>()
-			for (i in 0 until favorites.length()) favorites.optJSONObject(i)?.let { list.add(it) }
-			val i = list.indexOfFirst { it.optString("url") == url }
-			val j = i + by
-			if (i < 0 || j < 0 || j >= list.size) return
-			val t = list[i]
-			list[i] = list[j]
-			list[j] = t
-			favorites = JSONArray(list)
-			saveFavorites()
-		}
-	}
-
-	/** All bookmarks at once (from Li'Server): name and address, in this order. */
-	fun replaceFavorites(list: List<Pair<String, String>>) {
-		synchronized(this) {
-			val out = JSONArray()
-			val seen = HashSet<String>()
-			for ((title, url) in list) {
-				if (!seen.add(url)) continue
-				out.put(JSONObject().put("title", title.ifBlank { url.substringAfter("://").substringBefore('/') }).put("url", url))
-			}
-			favorites = out
-			saveFavorites()
-		}
-	}
-
-	private fun saveFavorites() {
-		val text = favorites.toString()
+	private fun saveMarks() {
+		val text = marksJson().toString()
 		io.execute { writeFile("favorites.json", text) }
 		onFavoritesChanged?.invoke()
 	}
@@ -252,9 +273,44 @@ object Store {
 		}
 		io.execute {
 			try {
-				iconFile(host).outputStream().use { copy.compress(Bitmap.CompressFormat.PNG, 100, it) }
+				val f = iconFile(host)
+				val new = !f.exists()
+				f.outputStream().use { copy.compress(Bitmap.CompressFormat.PNG, 100, it) }
+				if (new) onNewIcon?.invoke()
 			} catch (e: Exception) {
 				// not important
+			}
+		}
+	}
+
+	/** Told (off the main thread) when a site has its first icon: the bookmarks bar shows it instead of a letter. */
+	@Volatile
+	var onNewIcon: (() -> Unit)? = null
+
+	/** Sites asked for their icon since Loltab started. */
+	private val asked = HashSet<String>()
+	private val iconPool by lazy { Executors.newFixedThreadPool(2) }
+
+	/**
+	 * A bookmark of a site you haven't been to in Loltab has no icon yet: the site's own /favicon.ico, asked for once,
+	 * and again after a month when it had none.
+	 */
+	fun wantIcon(host: String) {
+		if (host.isEmpty() || iconFile(host).exists()) return
+		synchronized(asked) { if (!asked.add(host)) return }
+		iconPool.execute {
+			val none = File(iconFile(host).path.removeSuffix(".png") + ".none")
+			if (none.exists() && System.currentTimeMillis() - none.lastModified() < 30 * 86_400_000L) return@execute
+			val icon = try {
+				Net.siteIcon(host)
+			} catch (e: Exception) {
+				return@execute // offline, or the site doesn't answer: next time
+			}
+			val b = icon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+			if (b != null && b.width >= 8) saveIcon(host, b) else try {
+				none.writeText("")
+			} catch (e: Exception) {
+				// asked again next time
 			}
 		}
 	}

@@ -95,6 +95,8 @@ class Tab(
 	private var legacyScripts = false
 	private var sizeScript: ScriptHandler? = null
 	private var sizeCfg = ""
+	private var consentScript: ScriptHandler? = null
+	private var consentCfg = ""
 	/** The page size the page on screen was opened with (it is reloaded when that changes). */
 	private var shownSize = 100
 	private val assetLoader by lazy {
@@ -196,6 +198,7 @@ class Tab(
 		}
 		installScripts(wv)
 		installSize(wv)
+		installConsent(wv)
 
 		wv.webViewClient = Client()
 		wv.webChromeClient = Chrome()
@@ -219,6 +222,20 @@ class Tab(
 		sizeScript?.remove()
 		sizeScript = WebViewCompat.addDocumentStartJavaScript(wv, Scripts.size(activity, cfg), setOf("*"))
 		sizeCfg = cfg
+	}
+
+	/** Cookie pop-ups (Settings › Ad blocking): the script that answers them, for the next pages. */
+	private fun installConsent(wv: WebView) {
+		if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+		val cfg = Scripts.consentConfig(activity.prefs)
+		if (cfg == consentCfg) return
+		consentScript?.remove()
+		consentScript = if (cfg.isEmpty()) null else WebViewCompat.addDocumentStartJavaScript(wv, Scripts.consent(activity, cfg), setOf("*"))
+		consentCfg = cfg
+	}
+
+	fun consentChanged() {
+		wv?.let { installConsent(it) }
 	}
 
 	/** The sizes changed (Menu › Page size, Settings): the page on screen takes its new size at once. */

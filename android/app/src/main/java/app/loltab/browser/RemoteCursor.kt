@@ -30,8 +30,8 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	private var px = -1f
 	private var py = -1f
 	var speed = 1f
-	/** The toolbar the pointer may go onto. */
-	var bar: () -> View? = { null }
+	/** The toolbar and the bookmarks bar, from the top: the pointer may go onto them. */
+	var bars: () -> List<View> = { emptyList() }
 	/** OK while the pointer is on a toolbar button. */
 	var onBarClick: (View) -> Unit = {}
 	private var target: View? = null
@@ -161,8 +161,8 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 				val margin = ui.dp(3).toFloat()
 				val (wx, wy) = spot(web)
 				val webTop = wy
-				val barView = bar()
-				val top = barView?.takeIf { it.isShown }?.let { spot(it).second } ?: webTop
+				val shown = bars().filter { it.isShown }
+				val top = shown.firstOrNull()?.let { spot(it).second } ?: webTop
 				val minY = min(top, webTop) + margin
 				val maxX = width - margin
 				val maxY = wy + web.height - ui.dp(10).toFloat()
@@ -219,7 +219,7 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 						} else px += step
 					}
 				}
-				target = if (py < webTop && barView != null) pick(barView, px + 1f, py + 1f) else null
+				target = if (py < webTop) shown.firstNotNullOfOrNull { pick(it, px + 1f, py + 1f) } else null
 				if (py >= webTop) hover(web, wx, wy)
 				invalidate()
 				return true
@@ -235,6 +235,13 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 			}
 		}
 		return false
+	}
+
+	/** OK held with the pointer on a bookmark or the star: what holding does there. False = nothing to hold. */
+	fun holdOnBar(): Boolean {
+		val t = target ?: return false
+		if (alpha < 0.5f || !t.isShown || !t.isLongClickable) return false
+		return t.performLongClick()
 	}
 
 	/** To the top or bottom edge, quick but visible, so you see where it went. */

@@ -187,7 +187,7 @@ object LiSync {
 			0
 		}
 		val marks = try {
-			Store.favoritesJson().length()
+			Store.markCount()
 		} catch (e: Exception) {
 			0
 		}
@@ -295,21 +295,24 @@ object LiSync {
 		if (trying) throw IOException(tryingFirst())
 		val s = remote.settings ?: throw IOException("Li'Server has no settings saved for ${user.ifEmpty { "you" }}")
 		val prefs = s.optJSONObject("prefs") ?: throw IOException("The settings on Li'Server can't be read")
+		val tree = s.optJSONArray("bookmarkTree")
 		val marks = s.optJSONArray("bookmarks")
 		applying = true
 		try {
 			LoltabApp.prefs.applyFrom(prefs, LOCAL_ONLY)
-			if (marks != null) {
+			if (tree != null) Store.replaceMarks(tree)
+			else if (marks != null) {
+				// saved by a Loltab without folders
 				val list = ArrayList<Pair<String, String>>()
 				for (i in 0 until marks.length()) {
 					val b = marks.optJSONObject(i) ?: continue
 					val url = b.optString("url")
 					if (url.startsWith("http://") || url.startsWith("https://")) list.add(b.optString("title") to url)
 				}
-				Store.replaceFavorites(list)
+				Store.takePlainMarks(list)
 			}
 		} finally {
-			// The listeners ran inside applyFrom / replaceFavorites (same thread): nothing is sent back.
+			// The listeners ran inside applyFrom / replaceMarks (same thread): nothing is sent back.
 			applying = false
 		}
 		val now = System.currentTimeMillis()
@@ -519,13 +522,11 @@ object LiSync {
 			val k = keys.next()
 			if (k !in LOCAL_ONLY) prefs.put(k, all.opt(k))
 		}
-		val marks = JSONArray()
-		val favs = Store.favoritesJson()
-		for (i in 0 until favs.length()) {
-			val f = favs.optJSONObject(i) ?: continue
-			marks.put(JSONObject().put("title", f.optString("title")).put("url", f.optString("url")))
-		}
-		return JSONObject().put("v", 1).put("app", APP).put("prefs", prefs).put("bookmarks", marks)
+		val out = JSONObject().put("v", 1).put("app", APP).put("prefs", prefs).put("bookmarkTree", Store.marksJson())
+		// Also without folders, for a TV with an older Loltab (left out when there are thousands: Li'Server has a limit).
+		val plain = Store.plainMarksJson()
+		if (plain.length() <= 800) out.put("bookmarks", plain)
+		return out
 	}
 
 	// ── Talking to Li'Server ────────────────────────────────────────────────────

@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
 	private lateinit var root: FrameLayout
 	private lateinit var column: LinearLayout
 	private lateinit var topBar: LinearLayout
+	private lateinit var marksBar: BookmarksBar
 	private lateinit var progressLine: ProgressLine
 	private lateinit var content: FrameLayout
 	private lateinit var cursor: RemoteCursor
@@ -154,6 +155,7 @@ class MainActivity : ComponentActivity() {
 		applyOrientation()
 		prefs.onChange(prefListener)
 		Blocker.onRebuilt(listsListener)
+		Store.onNewIcon = newIcon
 
 		onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
 			override fun handleOnBackPressed() = onBack()
@@ -224,6 +226,8 @@ class MainActivity : ComponentActivity() {
 	override fun onDestroy() {
 		prefs.offChange(prefListener)
 		Blocker.offRebuilt(listsListener)
+		if (Store.onNewIcon === newIcon) Store.onNewIcon = null
+		main.removeCallbacks(showNewIcons)
 		if (LiSync.onApplied === syncApplied) LiSync.onApplied = null
 		if (LiSync.onMessage === syncMessage) LiSync.onMessage = null
 		for (t in tabs) t.destroy()
@@ -273,6 +277,7 @@ class MainActivity : ComponentActivity() {
 		root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 		topBar = buildTopBar()
 		column.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(56)))
+		addMarksBar()
 		progressLine = ProgressLine()
 		column.addView(progressLine, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(2)))
 		content = FrameLayout(this)
@@ -282,7 +287,7 @@ class MainActivity : ComponentActivity() {
 		// The pointer covers the whole window, so it can go up onto the toolbar like a mouse.
 		cursor = RemoteCursor(this, ui)
 		cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
-		cursor.bar = { topBar }
+		cursor.bars = { listOf(topBar, marksBar) }
 		cursor.onBarClick = { v -> pointerClick(v) }
 		root.addView(cursor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 		applySystemBars()
@@ -307,6 +312,20 @@ class MainActivity : ComponentActivity() {
 		}
 	}
 
+	/** The bookmarks bar, right under the address bar. */
+	private fun addMarksBar() {
+		marksBar = BookmarksBar(this, ui)
+		marksBar.visibility = if (wantMarksBar()) View.VISIBLE else View.GONE
+		column.addView(marksBar, 1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(BookmarksBar.HEIGHT + 5)))
+	}
+
+	/** Settings › Bookmarks: always, not on Home (it has them as tiles), or never. On a phone held upright there is no room for it. */
+	private fun wantMarksBar(): Boolean = !narrow && when (prefs.string(Prefs.KEY_MARKS_BAR)) {
+		"off" -> false
+		"web" -> current?.onHome != true
+		else -> true
+	}
+
 	private fun addHomeView() {
 		val h = HomeView(this, ui)
 		h.visibility = View.GONE
@@ -329,7 +348,7 @@ class MainActivity : ComponentActivity() {
 				h.visibility = View.VISIBLE
 				cursor.hideNow()
 				val f = currentFocus
-				if (f == null || !isInside(f, topBar)) h.post { if (current?.onHome == true) h.focusFirst() }
+				if (f == null || !isInside(f, topBar) && !isInside(f, marksBar)) h.post { if (current?.onHome == true) h.focusFirst() }
 			}
 		} else {
 			w?.let { pageSelectable(it, true) }
@@ -478,6 +497,11 @@ class MainActivity : ComponentActivity() {
 		starBtn.isFocusable = true
 		starBtn.isClickable = true
 		starBtn.setOnClickListener { toggleBookmark() }
+		// Holding it: this page's bookmark with its name, address and folder.
+		starBtn.setOnLongClickListener {
+			editThisBookmark()
+			true
+		}
 		addressBox.addView(starBtn, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
 
 		val shield = LinearLayout(this)
@@ -558,8 +582,10 @@ class MainActivity : ComponentActivity() {
 		root.setBackgroundColor(palette.bar)
 		content.setBackgroundColor(palette.bg)
 		column.removeView(topBar)
+		column.removeView(marksBar)
 		topBar = buildTopBar()
 		column.addView(topBar, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(56)))
+		addMarksBar()
 		progressLine.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(2))
 		cursor.applyPalette()
 		toastView?.let { root.removeView(it) }
@@ -919,6 +945,8 @@ class MainActivity : ComponentActivity() {
 		backBtn.isEnabled = if (t.onHome) !w?.url.isNullOrEmpty() && w?.url != "about:blank" else (t.canStepBack() || t.cameFromHome || t.parent != null || t.openedByPage)
 		forwardBtn.isEnabled = !t.onHome && w?.canGoForward() == true
 		showHomeIfNeeded()
+		val bar = if (wantMarksBar()) View.VISIBLE else View.GONE
+		if (marksBar.visibility != bar) marksBar.visibility = bar
 		val web = !t.isInternal && t.url.startsWith("http")
 		starBtn.visibility = if (web) View.VISIBLE else View.GONE
 		val fav = web && Store.isFavorite(t.url)
@@ -973,6 +1001,7 @@ class MainActivity : ComponentActivity() {
 		when {
 			sc is SettingsScreen -> sc.focusFirst()
 			sc is HistoryScreen -> sc.focusFirst()
+			sc is BookmarksScreen -> sc.focusFirst()
 			current?.webViewOrNull?.hasFocus() != true && !address.hasFocus() -> focusContent()
 		}
 		return true
@@ -1030,6 +1059,7 @@ class MainActivity : ComponentActivity() {
 		}
 		box.addView(ui.divider())
 		add(R.drawable.ic_home, getString(R.string.home)) { go(homeUrl()) }
+		add(R.drawable.ic_star, "Bookmarks") { openBookmarks() }
 		add(R.drawable.ic_history, getString(R.string.history)) { openHistory() }
 		add(R.drawable.ic_download, getString(R.string.downloads)) { openDownloads() }
 		add(R.drawable.ic_settings, getString(R.string.settings)) { openSettings(null) }
@@ -1277,10 +1307,11 @@ class MainActivity : ComponentActivity() {
 		if (closePanels()) return
 		val sc = screen
 		if (sc != null) {
-			if ((sc as? SettingsScreen)?.onBack() == true) return
+			if ((sc as? SettingsScreen)?.onBack() == true || (sc as? BookmarksScreen)?.onBack() == true) return
 			closeScreen()
 			return
 		}
+		if (marksBar.stopMoving() || homeView?.stopMoving() == true) return
 		val sg = suggestions
 		if (sg != null && sg.findFocus() != null) {
 			address.requestFocus()
@@ -1435,6 +1466,11 @@ class MainActivity : ComponentActivity() {
 		val onWeb = current?.let { !it.isInternal && it.webViewOrNull?.hasFocus() == true } == true
 		if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) && (onWeb || okHeld)) {
 			if (down && event.isLongPress && !okHeld) {
+				// the pointer is on a bookmark (or the star): that one's menu
+				if (cursorActive() && cursor.holdOnBar()) {
+					okHeld = panel == null
+					return true
+				}
 				okHeld = true
 				bringPointer()
 				return true
@@ -1445,20 +1481,30 @@ class MainActivity : ComponentActivity() {
 			}
 		}
 		if (code == KeyEvent.KEYCODE_DPAD_DOWN && down && topBar.findFocus() != null && s == null) {
-			focusContent()
+			if (!marksBar.focusFirst()) focusContent()
 			return true
+		}
+		if (down && marksBar.findFocus() != null && !marksBar.isMoving) {
+			if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+				focusContent()
+				return true
+			}
+			if (code == KeyEvent.KEYCODE_DPAD_UP) {
+				focusAddress()
+				return true
+			}
 		}
 		val t = current
 		val w = t?.webViewOrNull
 		if (t != null && w != null && !t.isInternal && cursorActive() && w.hasFocus()) {
 			if (cursor.handleKey(event, w)) return true
 		}
-		// Up from the top row of Home: the toolbar.
-		if (code == KeyEvent.KEYCODE_DPAD_UP && down && t?.onHome == true) {
+		// Up from the top row of Home: the bookmarks bar, or the address bar.
+		if (code == KeyEvent.KEYCODE_DPAD_UP && down && t?.onHome == true && homeView?.isMoving != true) {
 			val f = currentFocus
 			val h = homeView
 			if (f != null && h != null && h.findFocus() === f && f.focusSearch(View.FOCUS_UP).let { it == null || h.findFocus() == null || !isInside(it, h) }) {
-				focusAddress()
+				if (!marksBar.focusFirst()) focusAddress()
 				return true
 			}
 		}
@@ -1666,7 +1712,13 @@ class MainActivity : ComponentActivity() {
 				if (!cursorActive()) cursor.alpha = 0f else cursor.poke()
 			}
 			Prefs.KEY_CURSOR_SPEED -> cursor.speed = prefs.int(Prefs.KEY_CURSOR_SPEED).coerceIn(40, 250) / 100f
-			Prefs.KEY_ADBLOCK, Prefs.KEY_ALLOW -> updateShield()
+			Prefs.KEY_ADBLOCK -> updateShield()
+			Prefs.KEY_ALLOW -> {
+				updateShield()
+				tabs.forEach { it.consentChanged() }
+			}
+			Prefs.KEY_COOKIES -> tabs.forEach { it.consentChanged() }
+			Prefs.KEY_MARKS_BAR -> refreshChrome()
 		}
 	}
 
@@ -1698,7 +1750,6 @@ class MainActivity : ComponentActivity() {
 			.put("stats", Stats.toJson())
 			.put("lists", FilterLists.status(this, prefs))
 			.put("blocker", Blocker.info())
-			.put("favorites", Store.favoritesJson())
 			.put("update", updateInfo ?: JSONObject.NULL)
 			.put("tv", isTv)
 			.put("touch", hasTouch)
@@ -1814,9 +1865,8 @@ class MainActivity : ComponentActivity() {
 
 	/** Settings and bookmarks came from Li'Server: Home and an open Settings screen show them. */
 	private fun onSettingsLoaded(message: String) {
-		homeView?.refresh()
+		marksChanged()
 		if (screen is SettingsScreen) openSettings("liserver")
-		refreshChrome()
 		// not over another app when a sync asked by Lolflix or LolTube loaded them in the background
 		if (hasWindowFocus()) toast(message)
 	}
@@ -1831,6 +1881,13 @@ class MainActivity : ComponentActivity() {
 		val h = HistoryScreen(this, ui)
 		showScreen(h)
 		h.post { h.focusFirst() }
+	}
+
+	/** All your bookmarks in their folders; [move]: that one is being moved. */
+	fun openBookmarks(folder: String = "", move: String? = null) {
+		val b = BookmarksScreen(this, ui, folder, move)
+		showScreen(b)
+		b.post { b.focusFirst() }
 	}
 
 	fun closeScreen() {
@@ -1859,49 +1916,185 @@ class MainActivity : ComponentActivity() {
 			toast("Open a website to bookmark it")
 			return
 		}
-		if (Store.isFavorite(t.url)) {
-			Store.removeFavorite(t.url)
+		val mark = Store.markOf(t.url)
+		if (mark != null) {
+			Store.removeMark(mark.id)
 			toast("Bookmark removed")
 		} else {
 			val name = t.title.ifBlank { Uri.parse(t.url).host?.removePrefix("www.") ?: t.url }
 			Store.addFavorite(name, t.url)
-			toast("Bookmarked: $name")
+			toast("Bookmarked: $name · hold the star to change it")
 		}
+		marksChanged()
+	}
+
+	private fun editThisBookmark() {
+		val t = current
+		if (t == null || t.isInternal || !t.url.startsWith("http")) return
+		val mark = Store.addFavorite(t.title.ifBlank { Uri.parse(t.url).host?.removePrefix("www.") ?: t.url }, t.url)
+		marksChanged()
+		markMenu(mark) { openBookmarks(mark.folder, mark.id) }
+	}
+
+	/** The bookmarks changed: everything that shows them, with the selection where it was. */
+	fun marksChanged() {
+		homeView?.let { if (it.visibility == View.VISIBLE) it.refresh() }
+		marksBar.refresh()
+		(screen as? BookmarksScreen)?.refresh()
 		refreshChrome()
 	}
 
-	/** Holding OK on a bookmark on Home. */
-	fun bookmarkMenu(name: String, url: String) {
-		fun after() {
-			homeView?.refresh()
-			main.post { focusContent() }
+	private val showNewIcons = Runnable {
+		// not under your fingers
+		if (panel == null && !marksBar.isMoving && homeView?.isMoving != true) {
+			marksBar.refresh()
+			if (current?.onHome == true && screen == null) homeView?.refresh()
 		}
-		choices(name, listOf(
-			"Open" to { go(url) },
-			"Open in a new tab" to {
-				newTab(url, foreground = true)
+	}
+	private val newIcon: () -> Unit = {
+		main.removeCallbacks(showNewIcons)
+		main.postDelayed(showNewIcons, 1200)
+	}
+
+	/** Opens a bookmark in this tab; a folder drops down. */
+	fun openMark(m: Mark) {
+		if (m.isFolder) {
+			showFolder(m.id, ui.dp(10))
+			return
+		}
+		if (screen != null) closeScreen()
+		go(m.url)
+		main.post { if (panel == null && screen == null) focusContent() }
+	}
+
+	/** What's in a folder, dropped down from the bookmarks bar at [x] (in the bar itself, "", the ones from place [skip] on). */
+	fun showFolder(folder: String, x: Int, skip: Int = 0) {
+		val here = Store.mark(folder)
+		val marks = Store.marks(folder).drop(skip)
+		val box = dropdown()
+		val rows = ArrayList<View>()
+		fun row(icon: View, label: String, value: String?, action: () -> Unit): View {
+			val r = LinearLayout(this)
+			r.gravity = Gravity.CENTER_VERTICAL
+			r.background = ui.focusBg(Color.TRANSPARENT, 12f)
+			r.setPadding(ui.dp(12), ui.dp(9), ui.dp(14), ui.dp(9))
+			r.isFocusable = true
+			r.isClickable = true
+			r.addView(icon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)))
+			val t = ui.text(label, 14.5f, palette.text)
+			t.isSingleLine = true
+			t.ellipsize = TextUtils.TruncateAt.END
+			r.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(12) })
+			if (value != null) r.addView(ui.text(value, 13f, palette.text3))
+			r.setOnClickListener {
+				closePanels()
+				action()
+			}
+			rows.add(r)
+			box.addView(r)
+			return r
+		}
+		if (here != null) {
+			val head = ui.text(here.title, 13f, palette.accent, ui.sansBold)
+			head.isSingleLine = true
+			head.ellipsize = TextUtils.TruncateAt.END
+			head.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(6))
+			box.addView(head)
+		}
+		for (m in marks.take(MAX_DROPPED)) {
+			row(MarkIcon.of(this, ui, m), m.title, if (m.isFolder) "›" else null) { if (m.isFolder) showFolder(m.id, x) else openMark(m) }.setOnLongClickListener {
+				closePanels()
+				markMenu(m) { openBookmarks(m.folder, m.id) }
+				true
+			}
+		}
+		if (marks.isEmpty()) box.addView(ui.text("Nothing in this folder yet", 13f, palette.text3).apply { setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(10)) })
+		box.addView(ui.divider())
+		val edit = ImageView(this)
+		edit.setImageResource(R.drawable.ic_edit)
+		edit.imageTintList = ColorStateList.valueOf(palette.text2)
+		row(edit, if (marks.size > MAX_DROPPED) "All ${marks.size}: open, move, rename" else "Move, rename, add", null) { openBookmarks(folder) }
+		val scroll = ScrollView(this)
+		scroll.addView(box)
+		val wide = ui.dp(320)
+		val lp = FrameLayout.LayoutParams(wide, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START)
+		lp.topMargin = (if (marksBar.isShown) marksBar.bottom else topBar.bottom) + root.paddingTop - ui.dp(3)
+		lp.leftMargin = root.paddingLeft + min(x, root.width - root.paddingLeft - root.paddingRight - wide - ui.dp(8)).coerceAtLeast(ui.dp(8))
+		lp.bottomMargin = ui.dp(8)
+		openPanel(scroll, lp, rows.firstOrNull())
+	}
+
+	/** Holding OK on a bookmark or a folder, wherever it shows; [move] lets the arrows move it there. */
+	fun markMenu(m: Mark, move: () -> Unit) {
+		val items = ArrayList<Pair<String, () -> Unit>>()
+		if (m.isFolder) items.add("Open" to { if (screen is BookmarksScreen) openBookmarks(m.id) else openMark(m) })
+		else {
+			items.add("Open" to { openMark(m) })
+			items.add("Open in a new tab" to {
+				if (screen != null) closeScreen()
+				newTab(m.url, foreground = true)
 				Unit
-			},
-			"Rename" to {
-				askText("Rename the bookmark", "Name on the tile", name) { typed ->
-					if (typed.isNotBlank()) Store.renameFavorite(url, typed)
-					after()
+			})
+		}
+		items.add("Rename" to {
+			askText(if (m.isFolder) "Rename the folder" else "Rename the bookmark", "Name", m.title) { typed ->
+				if (Store.renameMark(m.id, typed)) marksChanged()
+			}
+		})
+		if (!m.isFolder) items.add("Change the address" to {
+			askText("Change the address", "Address, like svtplay.se", m.url) { typed ->
+				val u = webAddress(typed)
+				if (u == null) toast("That isn't a web address") else if (Store.setMarkUrl(m.id, u)) marksChanged()
+			}
+		})
+		if (root.isInTouchMode) {
+			// no arrows on a touch screen: a place at a time, and the menu stays
+			for ((label, by) in listOf("Move forward a place" to -1, "Move back a place" to 1)) items.add(label to {
+				if (Store.moveMark(m.id, by)) marksChanged()
+				markMenu(m, move)
+			})
+		} else items.add("Move" to move)
+		items.add("Put in a folder" to {
+			chooseFolder(m) { to ->
+				if (Store.putMark(m.id, to)) {
+					toast("“${m.title}” is in ${Store.mark(to)?.title?.let { "“$it”" } ?: "the bookmarks bar"} now")
+					marksChanged()
 				}
-			},
-			"Move left" to {
-				Store.moveFavorite(url, -1)
-				after()
-			},
-			"Move right" to {
-				Store.moveFavorite(url, 1)
-				after()
-			},
-			"Remove" to {
-				Store.removeFavorite(url)
-				toast("Bookmark removed")
-				after()
-			},
-		))
+			}
+		})
+		items.add("Remove" to {
+			val remove = {
+				Store.removeMark(m.id)
+				toast(if (m.isFolder) "Folder removed" else "Bookmark removed")
+				marksChanged()
+			}
+			val n = if (m.isFolder) Store.markCount(m.id) else 0
+			if (n > 0) confirm("Remove “${m.title}”?", if (n == 1) "The bookmark in it goes too." else "The $n bookmarks in it go too.", "Remove") { remove() } else remove()
+		})
+		choices(m.title, items)
+	}
+
+	/** The bookmarks bar, one of the folders, or a new one. */
+	private fun chooseFolder(m: Mark, onChosen: (String) -> Unit) {
+		val items = ArrayList<Pair<String, () -> Unit>>()
+		if (m.folder.isNotEmpty()) items.add("The bookmarks bar" to { onChosen("") })
+		for ((f, depth) in Store.folders()) {
+			// not where it is, and a folder not into itself
+			if (f.id == m.folder || Store.folderPath(f.id).any { it.id == m.id }) continue
+			items.add("\u2003".repeat(depth) + f.title to { onChosen(f.id) })
+		}
+		items.add("New folder…" to {
+			askText("New folder", "Its name", "") { name -> if (name.isNotBlank()) onChosen(Store.addFolder(name).id) }
+		})
+		choices("Put “${m.title}” in", items)
+	}
+
+	/** "svtplay.se" → "https://svtplay.se", or null when it can't be an address. */
+	private fun webAddress(typed: String): String? {
+		var u = typed.trim()
+		if (u.isEmpty()) return null
+		if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+		return u.takeIf { !Uri.parse(it).host.isNullOrEmpty() && ' ' !in it }
 	}
 
 	/** Hold OK on a recently visited site (Home): open it, bookmark it or take it off the list. */
@@ -1920,7 +2113,8 @@ class MainActivity : ComponentActivity() {
 				val label = name.substringBefore('.').replaceFirstChar { it.uppercase() }
 				Store.addFavorite(label, url)
 				toast("Bookmarked: $label")
-				after()
+				marksChanged()
+				main.post { focusContent() }
 			},
 			"Take it off the list" to {
 				val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.").orEmpty()
@@ -1930,22 +2124,21 @@ class MainActivity : ComponentActivity() {
 		))
 	}
 
-	/** "Add a bookmark" on Home and in Settings: its address, then its name. */
-	fun addBookmarkByHand(onDone: (() -> Unit)? = null) {
+	/** "Add a bookmark" on Home, in the list and in Settings: its address, then its name. */
+	fun addBookmarkByHand(folder: String = "", onDone: (() -> Unit)? = null) {
 		askText("Add a bookmark", "Address, like svtplay.se", "") { typed ->
-			var u = typed.trim()
-			if (u.isEmpty()) return@askText
-			if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
-			val host = Uri.parse(u).host?.removePrefix("www.").orEmpty()
-			if (host.isEmpty()) {
+			if (typed.isBlank()) return@askText
+			val u = webAddress(typed)
+			if (u == null) {
 				toast("That isn't a web address")
 				return@askText
 			}
-			val suggested = host.substringBefore('.').replaceFirstChar { it.uppercase() }
-			askText("Name on the tile", "Name", suggested) { name ->
-				Store.addFavorite(name.ifBlank { suggested }, u)
-				toast("Bookmarked: ${name.ifBlank { suggested }}")
-				homeView?.refresh()
+			val suggested = Uri.parse(u).host.orEmpty().removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
+			askText("Its name", "Name", suggested) { name ->
+				val there = Store.isFavorite(u)
+				val m = Store.addFavorite(name.ifBlank { suggested }, u, folder)
+				toast(if (there) "You have that one already: ${m.title}" else "Bookmarked: ${m.title}")
+				marksChanged()
 				onDone?.invoke()
 			}
 		}
@@ -2037,7 +2230,12 @@ class MainActivity : ComponentActivity() {
 			box.addView(r, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 			if (first == null) first = r
 		}
-		openPanel(box, centered(ui.dp(380)), first)
+		val scroll = ScrollView(this)
+		scroll.addView(box)
+		openPanel(scroll, centered(ui.dp(380)).apply {
+			topMargin = ui.dp(12)
+			bottomMargin = ui.dp(12)
+		}, first)
 	}
 
 	/** Work off the main thread, the result back on it. */
@@ -2114,5 +2312,8 @@ class MainActivity : ComponentActivity() {
 
 		const val UPDATE_REPO = "specula-news/Loltab"
 		private const val MAX_TABS = 40
+
+		/** Rows in a dropped-down folder (more: in the list of all bookmarks). */
+		private const val MAX_DROPPED = 60
 	}
 }

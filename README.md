@@ -12,6 +12,7 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 
 ### No ads, anywhere
 - **Blocks ads and trackers on every site** before they load, with the same filter lists as uBlock Origin: **EasyList**, **EasyPrivacy**, **Peter Lowe's list**, **Frellwit's Swedish filter** (Aftonbladet, Expressen, Blocket…) and the **URLhaus malware list**. You can also turn on **EasyList Cookie** (cookie banners), **Fanboy's Annoyances** and the **AdGuard DNS filter**.
+- **No cookie pop-ups**: Loltab answers them for you with *no* (*yes* only where a site has no other way), and puts away those that nobody can answer.
 - **Hides the empty ad boxes** the lists know about, including boxes added after the page has loaded.
 - **Stops pop-ups** that pages open on their own, and pop-ups that go to ad sites.
 - **Stops links to ad and malware sites**, with an "Open it anyway" button.
@@ -26,7 +27,8 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 
 ### A real browser, built for speed
 - **Loltab's own screens are native**: Home, Settings and History open instantly, before a web page engine is even started; it starts in the background while you choose where to go, and tabs you haven't opened yet don't start one at all.
-- **Bookmarks in one press**: the star in the address bar bookmarks the page you're on (or removes it). They show as tiles on **Loltab Home**; hold OK on one to rename, move or remove it.
+- **Bookmarks in one press**: the star in the address bar bookmarks the page you're on (or removes it). Hold the star to change its name, address or folder.
+- **Bookmarks bar** under the address bar, as in Edge and Chrome, with **folders** that drop down. Hold OK on a bookmark (there, on Home or in the list behind the pencil) to rename it, change its address, move it with the arrows, put it in a folder or remove it.
 - **Page size in one press**: the magnifier in the toolbar makes the site bigger or smaller at once (◀ ▶), without reloading, and remembers it for that site.
 - Tabs, history, search suggestions from your history and bookmarks, desktop sites, downloads, full-screen video, file uploads.
 - Search with Google, DuckDuckGo, Brave Search, Startpage, Bing or Ecosia.
@@ -68,9 +70,9 @@ In full-screen video: OK plays and pauses, ◀ ▶ jump 10 seconds.
 | Section | What's there |
 |---|---|
 | Look | Theme, toolbar size, clock on Home |
-| Bookmarks & page size | Page size on every site, each bookmark's own size, add a bookmark |
+| Bookmarks & page size | Page size on every site, your bookmarks, the bookmarks bar, each bookmark's own size |
 | Browsing | Search engine, home page, desktop sites, text size, open my tabs again, default browser |
-| Ad blocking | On/off, pop-ups, each filter list, weekly updates, *Update the lists now*, sites without ad blocking |
+| Ad blocking | On/off, pop-ups, cookie pop-ups (say no, say yes, leave them), each filter list, weekly updates, *Update the lists now*, sites without ad blocking |
 | YouTube | Remove YouTube ads, hide Shorts, SponsorBlock on/off, the "Skipped" note, timeline markers, each category: Skip / Only mark / Off |
 | Privacy & data | Third-party cookies; clear history, cookies, cache or everything |
 | Remote & screen | Remote pointer, pointer speed, screen orientation |
@@ -111,6 +113,7 @@ npm test
 Loltab is free software under the **GPL-3.0** (see `LICENSE`).
 
 - Look, fonts and icons from Lolish's Project and Loltube. DM Sans and Fraunces are under the SIL Open Font License, and Material Icons under Apache-2.0.
+- Cookie pop-ups are answered by [autoconsent](https://github.com/duckduckgo/autoconsent), © DuckDuckGo, Mozilla Public License 2.0 (`tools/consent.mjs` makes `assets/content/consent.js` from it).
 - Filter lists by [EasyList](https://easylist.to), [Peter Lowe](https://pgl.yoyo.org/adservers/), [Frellwit](https://github.com/lassekongo83/Frellwits-filter-lists), [URLhaus / malware-filter](https://gitlab.com/malware-filter) and [AdGuard](https://adguard.com), each under its own license.
 - The YouTube ad removal follows [uBlock Origin](https://github.com/gorhill/uBlock), [TizenTube](https://github.com/reisxd/TizenTube) and Loltube.
 - [SponsorBlock](https://sponsor.ajay.app) by Ajay Ramachandran and its community.

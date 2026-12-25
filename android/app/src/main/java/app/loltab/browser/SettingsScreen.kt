@@ -338,16 +338,21 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			}
 		}
 		header("Bookmarks")
-		val favs = Store.favoritesJson()
+		val n = Store.markCount()
+		action("Your bookmarks", "Move, rename, change the address, folders", if (n == 1) "1 bookmark" else "$n bookmarks") { activity.openBookmarks() }
+		action("Add a bookmark", "Type its address; it shows in the bookmarks bar and on Loltab Home", "Add") { activity.addBookmarkByHand { refresh() } }
+		prefCycle(Prefs.KEY_MARKS_BAR, "Bookmarks bar", "Under the address bar, as in Edge and Chrome (not on a narrow screen)",
+			listOf("all" to "Always", "web" to "Not on Home", "off" to "Off"))
+		header("Page size of your bookmarks")
+		// (Those on the bar: with hundreds of bookmarks this would be a very long list. Any site: the page size button on it.)
 		val hosts = HashSet<String>()
-		for (i in 0 until favs.length()) {
-			val f = favs.optJSONObject(i) ?: continue
-			val h = Prefs.siteKey(Uri.parse(f.optString("url")).host) ?: continue
-			if (!hosts.add(h)) continue
-			sizeRow(f.optString("title").ifBlank { h }, h)
+		for (m in Store.marks()) {
+			if (hosts.size >= 40) break
+			if (m.isFolder) continue
+			val h = Prefs.siteKey(Uri.parse(m.url).host) ?: continue
+			if (hosts.add(h)) sizeRow(m.title, h)
 		}
 		if (hosts.isEmpty()) note("No bookmarks yet. Add one with the star in the address bar, or here.")
-		action("Add a bookmark", "Type its address; it shows on Loltab Home", "Add") { activity.addBookmarkByHand { refresh() } }
 		val own = prefs.obj(Prefs.KEY_SITE_ZOOM)
 		val rest = own.keys().asSequence().filter { it !in hosts }.sorted().toList()
 		if (rest.isNotEmpty()) {
@@ -359,6 +364,8 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 	private fun adblock() {
 		prefToggle(Prefs.KEY_ADBLOCK, "Block ads and trackers", "On every website, with the filter lists below")
 		prefToggle(Prefs.KEY_POPUPS, "Block pop-ups", "Windows a page opens on its own, and pop-ups to ad sites")
+		prefCycle(Prefs.KEY_COOKIES, "Cookie pop-ups", "Answered for you. Say no: yes only where a site has no other way. One nobody can answer is put away.",
+			listOf("reject" to "Say no", "accept" to "Say yes", "off" to "Leave them"))
 		header("Filter lists")
 		for (l in FilterLists.ALL) {
 			toggle(l.name, l.about, { prefs.obj(Prefs.KEY_LISTS).optBoolean(l.id) }) { on ->
@@ -827,7 +834,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			v.value.text = "Done"
 		}
 		header("Thanks to")
-		note("EasyList, EasyPrivacy, Peter Lowe, Frellwit, URLhaus and AdGuard for the filter lists · SponsorBlock by Ajay Ramachandran and its community · " +
+		note("EasyList, EasyPrivacy, Peter Lowe, Frellwit, URLhaus and AdGuard for the filter lists · cookie pop-ups are answered by autoconsent, © DuckDuckGo (Mozilla Public License 2.0) · SponsorBlock by Ajay Ramachandran and its community · " +
 			"the YouTube ad removal follows uBlock Origin, TizenTube and Loltube · DM Sans and Fraunces (SIL Open Font License) · Material Icons (Apache 2.0).")
 	}
 

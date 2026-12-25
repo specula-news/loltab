@@ -15,7 +15,7 @@ data class Release(val tag: String, val version: String, val notes: String, val 
 
 /**
  * Loltab's own requests (not the pages'): SponsorBlock, filter list updates and GitHub release
- * lookups. Only the hosts Loltab needs are allowed.
+ * lookups. Only the hosts Loltab needs are allowed (and the sites of your bookmarks, for their icon).
  */
 object Net {
 	private const val USER_AGENT = "Loltab"
@@ -81,6 +81,32 @@ object Net {
 				out.toString("UTF-8")
 			} ?: ""
 			return Pair(code, body)
+		} finally {
+			c.disconnect()
+		}
+	}
+
+	/** A site's own small icon (/favicon.ico, for its bookmark), or null when it has none. No cookies, nothing about you. */
+	fun siteIcon(host: String): ByteArray? {
+		val c = URL("https", host, "/favicon.ico").openConnection() as HttpURLConnection
+		c.connectTimeout = 6_000
+		c.readTimeout = 6_000
+		c.setRequestProperty("User-Agent", USER_AGENT)
+		try {
+			val code = c.responseCode
+			if (code in 500..599) throw IOException("HTTP $code")
+			if (code !in 200..299) return null
+			return c.inputStream.use { input ->
+				val out = ByteArrayOutputStream()
+				val buf = ByteArray(8 * 1024)
+				while (true) {
+					val n = input.read(buf)
+					if (n < 0) break
+					out.write(buf, 0, n)
+					if (out.size() > 300 * 1024) return null
+				}
+				out.toByteArray()
+			}
 		} finally {
 			c.disconnect()
 		}

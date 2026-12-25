@@ -133,6 +133,25 @@ object Scripts {
 	@Synchronized
 	fun youtube(context: Context): String = youtubeSource ?: asset(context, "youtube.js").also { youtubeSource = it }
 
+	private var consentSource: String? = null
+
+	/** How consent.js is to work now, "" = not at all: the answer it gives, and the sites where the Shield is off. */
+	fun consentConfig(prefs: Prefs): String {
+		val answer = prefs.string(Prefs.KEY_COOKIES)
+		if (answer != "reject" && answer != "accept") return ""
+		val off = prefs.array(Prefs.KEY_ALLOW)
+		return answer + "|" + (0 until off.length()).map { off.optString(it) }.filter { HOST.matches(it) }.joinToString(" ")
+	}
+
+	private val HOST = Regex("[A-Za-z0-9.-]+")
+
+	/** Answers cookie pop-ups, on every site. */
+	@Synchronized
+	fun consent(context: Context, config: String): String {
+		val src = consentSource ?: asset(context, "consent.js").also { consentSource = it }
+		return src.replace("/*MODE*/reject", config.substringBefore('|')).replace("/*OFF*/", config.substringAfter('|'))
+	}
+
 	fun isYouTube(url: String): Boolean {
 		val host = Uri.parse(url).host ?: return false
 		return host == "youtube.com" || host.endsWith(".youtube.com") || host == "www.youtube-nocookie.com"
