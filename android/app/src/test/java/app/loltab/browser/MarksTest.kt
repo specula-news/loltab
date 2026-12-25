@@ -61,13 +61,22 @@ class MarksTest {
 	fun namesAndAddresses() {
 		val m = Marks()
 		val a = m.add("", "https://www.svtplay.se/program?x=1")
-		assertEquals("svtplay.se", a.title)
-		assertFalse(m.rename(a.id, "  "))
+		// no name stays no name (only the icon on the bar); where a text is needed it is the site's address
+		assertEquals("", a.title)
+		assertEquals("svtplay.se", a.name)
 		assertTrue(m.rename(a.id, " SVT "))
+		assertEquals("SVT", m.byId(a.id)!!.name)
+		assertTrue(m.rename(a.id, "  "))
+		assertEquals("", m.byId(a.id)!!.title)
+		assertTrue(m.rename(a.id, "SVT"))
 		assertTrue(m.setUrl(a.id, "https://svt.se/"))
 		assertEquals("SVT https://svt.se/", m.byId(a.id)!!.let { it.title + " " + it.url })
 		val f = m.addFolder("")
 		assertEquals("New folder", f.title)
+		assertFalse(m.rename(f.id, " "))
+		val old = Marks()
+		old.takePlain(listOf("svt.se" to "https://svt.se/", "" to "https://dn.se/", "SVT" to "https://www.svt.se/2")) // an old Loltab filled in the address
+		assertEquals(listOf("", "", "SVT"), old.all.map { it.title })
 		assertFalse(m.setUrl(f.id, "https://x.se/"))
 	}
 

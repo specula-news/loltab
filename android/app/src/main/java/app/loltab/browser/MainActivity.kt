@@ -1433,6 +1433,7 @@ class MainActivity : ComponentActivity() {
 		val code = event.keyCode
 		val up = event.action == KeyEvent.ACTION_UP
 		val down = event.action == KeyEvent.ACTION_DOWN
+		if (up) cursor.release(code) // (whoever gets this key now: the pointer stops)
 		when (code) {
 			KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_PROG_RED -> {
 				if (up) if (panel != null) closePanels() else showMenu()
@@ -1952,9 +1953,7 @@ class MainActivity : ComponentActivity() {
 			Store.removeMark(mark.id)
 			toast("Bookmark removed")
 		} else {
-			val name = t.title.ifBlank { Uri.parse(t.url).host?.removePrefix("www.") ?: t.url }
-			Store.addFavorite(name, t.url)
-			toast("Bookmarked: $name · hold the star to change it")
+			toast("Bookmarked: ${Store.addFavorite(t.title, t.url).name} · hold the star to change it")
 		}
 		marksChanged()
 	}
@@ -1962,7 +1961,7 @@ class MainActivity : ComponentActivity() {
 	private fun editThisBookmark() {
 		val t = current
 		if (t == null || t.isInternal || !t.url.startsWith("http")) return
-		val mark = Store.addFavorite(t.title.ifBlank { Uri.parse(t.url).host?.removePrefix("www.") ?: t.url }, t.url)
+		val mark = Store.addFavorite(t.title, t.url)
 		marksChanged()
 		markMenu(mark) { openBookmarks(mark.folder, mark.id) }
 	}
@@ -2033,7 +2032,7 @@ class MainActivity : ComponentActivity() {
 			box.addView(head)
 		}
 		for (m in marks.take(MAX_DROPPED)) {
-			row(MarkIcon.of(this, ui, m), m.title, if (m.isFolder) "›" else null) { if (m.isFolder) showFolder(m.id, x) else openMark(m) }.setOnLongClickListener {
+			row(MarkIcon.of(this, ui, m), m.name, if (m.isFolder) "›" else null) { if (m.isFolder) showFolder(m.id, x) else openMark(m) }.setOnLongClickListener {
 				closePanels()
 				markMenu(m) { openBookmarks(m.folder, m.id) }
 				true
@@ -2068,7 +2067,7 @@ class MainActivity : ComponentActivity() {
 			})
 		}
 		items.add("Rename" to {
-			askText(if (m.isFolder) "Rename the folder" else "Rename the bookmark", "Name", m.title) { typed ->
+			askText(if (m.isFolder) "Rename the folder" else "Rename the bookmark", if (m.isFolder) "Name" else "No name: only its icon on the bar", m.title) { typed ->
 				if (Store.renameMark(m.id, typed)) marksChanged()
 			}
 		})
@@ -2088,7 +2087,7 @@ class MainActivity : ComponentActivity() {
 		items.add("Put in a folder" to {
 			chooseFolder(m) { to ->
 				if (Store.putMark(m.id, to)) {
-					toast("“${m.title}” is in ${Store.mark(to)?.title?.let { "“$it”" } ?: "the bookmarks bar"} now")
+					toast("“${m.name}” is in ${Store.mark(to)?.title?.let { "“$it”" } ?: "the bookmarks bar"} now")
 					marksChanged()
 				}
 			}
@@ -2102,7 +2101,7 @@ class MainActivity : ComponentActivity() {
 			val n = if (m.isFolder) Store.markCount(m.id) else 0
 			if (n > 0) confirm("Remove “${m.title}”?", if (n == 1) "The bookmark in it goes too." else "The $n bookmarks in it go too.", "Remove") { remove() } else remove()
 		})
-		choices(m.title, items)
+		choices(m.name, items)
 	}
 
 	/** A panel with a QR code and what to do with it. onGone is told when it closes, however that happens. */
@@ -2470,7 +2469,7 @@ class MainActivity : ComponentActivity() {
 		items.add("New folder…" to {
 			askText("New folder", "Its name", "") { name -> if (name.isNotBlank()) onChosen(Store.addFolder(name).id) }
 		})
-		choices("Put “${m.title}” in", items)
+		choices("Put “${m.name}” in", items)
 	}
 
 	/** "svtplay.se" → "https://svtplay.se", or null when it can't be an address. */
@@ -2518,10 +2517,10 @@ class MainActivity : ComponentActivity() {
 				return@askText
 			}
 			val suggested = Uri.parse(u).host.orEmpty().removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
-			askText("Its name", "Name", suggested) { name ->
+			askText("Its name", "No name: only its icon on the bar", suggested) { name ->
 				val there = Store.isFavorite(u)
-				val m = Store.addFavorite(name.ifBlank { suggested }, u, folder)
-				toast(if (there) "You have that one already: ${m.title}" else "Bookmarked: ${m.title}")
+				val m = Store.addFavorite(name, u, folder)
+				toast(if (there) "You have that one already: ${m.name}" else "Bookmarked: ${m.name}")
 				marksChanged()
 				onDone?.invoke()
 			}

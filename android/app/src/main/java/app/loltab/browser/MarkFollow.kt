@@ -64,7 +64,9 @@ class MarkFollower(private val marks: Marks, private val f: Follow, private val 
 			}
 			val m = marks.byId(was.mark)
 			if (m != null) {
-				if (was.title != n.title.hashCode() && marks.rename(m.id, n.title)) changed = true
+				// (Loltab 1.0.20 and older noted the site's address for one without a name: nothing changed in the browser then)
+				val same = was.title == n.title.hashCode() || n.title.isEmpty() && was.title == Marks.nameOf(n.url).hashCode()
+				if (!same && marks.rename(m.id, n.title)) changed = true
 				if (n.inside == null && was.url != n.url.hashCode() && marks.setUrl(m.id, n.url)) changed = true
 			}
 			link(n, was.mark, parent, i)

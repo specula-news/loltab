@@ -353,7 +353,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 			if (hosts.size >= 40) break
 			if (m.isFolder) continue
 			val h = Prefs.siteKey(Uri.parse(m.url).host) ?: continue
-			if (hosts.add(h)) sizeRow(m.title, h)
+			if (hosts.add(h)) sizeRow(m.name, h)
 		}
 		if (hosts.isEmpty()) note("No bookmarks yet. Add one with the star in the address bar, or here.")
 		val own = prefs.obj(Prefs.KEY_SITE_ZOOM)

@@ -269,7 +269,7 @@ class HomeView(private val activity: MainActivity, private val ui: Ui) : ScrollV
 	}
 
 	private fun markTile(m: Mark): View {
-		val t = tile(if (m.isFolder) MarkIcon.folder(activity, ui) else MarkIcon.site(activity, ui, Uri.parse(m.url).host.orEmpty(), m.title, 22f, frame = true), m.title)
+		val t = tile(if (m.isFolder) MarkIcon.folder(activity, ui) else MarkIcon.site(activity, ui, Uri.parse(m.url).host.orEmpty(), m.name, 22f, frame = true), m.name)
 		t.tag = m.id
 		if (moving == m.id) t.background = ui.rounded(p.accentDim, 18f, ui.dp(3), p.green)
 		t.setOnClickListener { activity.openMark(m) }

@@ -15,7 +15,7 @@ import android.widget.LinearLayout
 
 /** The picture of a bookmark: the site's icon, else its first letter on a colour of its own; a folder has a folder. */
 object MarkIcon {
-	fun of(activity: MainActivity, ui: Ui, m: Mark): View = if (m.isFolder) folder(activity, ui) else site(activity, ui, Uri.parse(m.url).host.orEmpty(), m.title, 11f)
+	fun of(activity: MainActivity, ui: Ui, m: Mark): View = if (m.isFolder) folder(activity, ui) else site(activity, ui, Uri.parse(m.url).host.orEmpty(), m.name, 11f)
 
 	fun folder(activity: MainActivity, ui: Ui): View = ImageView(activity).apply {
 		setImageResource(R.drawable.ic_folder)
@@ -50,7 +50,7 @@ object MarkIcon {
 
 /**
  * The bookmarks bar under the address bar, as in Edge and Chrome: as many as there is room for, the rest under "»", and
- * the pencil opens all of them. OK opens one (a folder drops down), holding OK has rename, move and so on.
+ * the pencil opens all of them. One without a name is only its icon. OK opens one (a folder drops down), holding OK has rename, move and so on.
  */
 class BookmarksBar(private val activity: MainActivity, private val ui: Ui) : LinearLayout(activity) {
 	private val p: Palette get() = ui.palette
@@ -132,6 +132,11 @@ class BookmarksBar(private val activity: MainActivity, private val ui: Ui) : Lin
 		c.isFocusable = true
 		c.isClickable = true
 		c.contentDescription = name
+		if (icon != null && mark != null && mark.title.isEmpty()) {
+			// no name in the browser either: only the icon, a little larger
+			c.addView(icon, LayoutParams(ui.dp(19), ui.dp(19)))
+			return c
+		}
 		if (icon != null) c.addView(icon, LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(7) })
 		val t = ui.text(name, if (mark == null) 15f else 12.5f, p.text2, ui.sans)
 		t.isSingleLine = true
@@ -143,7 +148,7 @@ class BookmarksBar(private val activity: MainActivity, private val ui: Ui) : Lin
 	}
 
 	private fun chipOf(m: Mark): View {
-		val c = chip(MarkIcon.of(activity, ui, m), m.title, m)
+		val c = chip(MarkIcon.of(activity, ui, m), m.name, m)
 		c.tag = m.id
 		c.isLongClickable = true
 		c.setOnClickListener { if (m.isFolder) activity.showFolder(m.id, spotOf(c)) else activity.openMark(m) }

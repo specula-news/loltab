@@ -86,9 +86,12 @@ object Net {
 		}
 	}
 
-	/** A site's own small icon (/favicon.ico, for its bookmark), or null when it has none. No cookies, nothing about you. */
-	fun siteIcon(host: String): ByteArray? {
-		val c = URL("https", host, "/favicon.ico").openConnection() as HttpURLConnection
+	/**
+	 * Something small of a site (its icon, the top of its page), with the address it came from in the end; null when it has none.
+	 * Longer than [most]: cut there with [cut], else null. No cookies, nothing about you.
+	 */
+	fun small(url: String, most: Int, cut: Boolean): Pair<String, ByteArray>? {
+		val c = URL(url).openConnection() as HttpURLConnection
 		c.connectTimeout = 6_000
 		c.readTimeout = 6_000
 		c.setRequestProperty("User-Agent", USER_AGENT)
@@ -103,9 +106,9 @@ object Net {
 					val n = input.read(buf)
 					if (n < 0) break
 					out.write(buf, 0, n)
-					if (out.size() > 300 * 1024) return null
+					if (out.size() > most) if (cut) break else return null
 				}
-				out.toByteArray()
+				c.url.toString() to out.toByteArray()
 			}
 		} finally {
 			c.disconnect()

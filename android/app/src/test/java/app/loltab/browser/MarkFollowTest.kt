@@ -28,6 +28,22 @@ class MarkFollowTest {
 		assertFalse(take(b("a"), b("yt"), b("c"), d("F", b("x"), d("G", b("y"))), other = listOf(b("o"))))
 	}
 
+	/** Many have only icons on their bar: no names in the browser, none here. */
+	@Test
+	fun withoutNames() {
+		take(b("a", ""), b("b", "B"), b("c", ""))
+		assertEquals(listOf("", "B", ""), m.inside("").map { it.title })
+		assertEquals("a.se", m.inside("").first().name)
+		assertTrue(m.rename(m.inside("")[2].id, "Mine"))
+		// Loltab 1.0.20 noted the address as the name: that is no change in the browser, and what was renamed here stays
+		for (id in listOf("a", "c")) f.links[id] = f.links[id]!!.let { Follow.Link(it.mark, "$id.se".hashCode(), it.url, it.parent, it.at) }
+		take(b("a", ""), b("b", "B"), b("c", ""), b("d", ""))
+		assertEquals(listOf("", "B", "Mine", ""), m.inside("").map { it.title })
+		// a name taken away in the browser goes here too, and a new one comes
+		take(b("a", "A"), b("b", ""), b("c", ""), b("d", ""))
+		assertEquals(listOf("A", "", "Mine", ""), m.inside("").map { it.title })
+	}
+
 	@Test
 	fun changesInTheBrowser() {
 		take(b("a"), b("b"), d("F", b("x")), b("c"))

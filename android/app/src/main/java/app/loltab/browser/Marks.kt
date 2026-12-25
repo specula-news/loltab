@@ -1,8 +1,14 @@
 package app.loltab.browser
 
-/** A bookmark, or a folder of them ([url] is empty then). [folder]: the id of the folder it lies in, "" = the bookmarks bar itself. */
+/**
+ * A bookmark, or a folder of them ([url] is empty then). [folder]: the id of the folder it lies in, "" = the bookmarks bar
+ * itself. [title] is "" for a bookmark without a name: only its icon shows on the bar, as in Chrome and Edge.
+ */
 class Mark(val id: String, val title: String, val url: String, val folder: String) {
 	val isFolder: Boolean get() = url.isEmpty()
+
+	/** What to call it where there has to be a text: its name, else the site's address. */
+	val name: String get() = title.ifEmpty { Marks.nameOf(url) }
 
 	fun with(title: String = this.title, url: String = this.url, folder: String = this.folder) = Mark(id, title, url, folder)
 }
@@ -28,7 +34,7 @@ class Marks {
 		val ids = HashSet<String>()
 		for (m in items) {
 			val id = if (m.id.isEmpty() || !ids.add(m.id)) newId().also { ids.add(it) } else m.id
-			list.add(Mark(id, m.title.trim().ifEmpty { nameOf(m.url) }, m.url.trim(), m.folder))
+			list.add(Mark(id, named(m.title, m.url), m.url.trim(), m.folder))
 		}
 		val folders = HashMap<String, Mark>()
 		for (m in list) if (m.isFolder) folders[m.id] = m
@@ -95,14 +101,15 @@ class Marks {
 	fun countIn(folder: String): Int = inside(folder).sumOf { m -> if (m.isFolder) countIn(m.id) else 1 }
 
 	fun add(title: String, url: String, folder: String = ""): Mark {
-		val m = Mark(newId(), title.trim().ifEmpty { nameOf(url) }, url.trim(), if (byId(folder)?.isFolder == true) folder else "")
+		val m = Mark(newId(), named(title, url), url.trim(), if (byId(folder)?.isFolder == true) folder else "")
 		list.add(m)
 		return m
 	}
 
 	fun addFolder(title: String, folder: String = ""): Mark = add(title.trim().ifEmpty { "New folder" }, "", folder)
 
-	fun rename(id: String, title: String): Boolean = title.isNotBlank() && change(id) { it.with(title = title.trim()) }
+	/** "" takes a bookmark's name away (only its icon then); a folder keeps one. */
+	fun rename(id: String, title: String): Boolean = (title.isNotBlank() || byId(id)?.isFolder == false) && change(id) { it.with(title = title.trim()) }
 
 	fun setUrl(id: String, url: String): Boolean = url.isNotBlank() && byId(id)?.isFolder == false && change(id) { it.with(url = url.trim()) }
 
@@ -172,7 +179,7 @@ class Marks {
 	 */
 	fun takePlain(items: List<Pair<String, String>>) {
 		val names = LinkedHashMap<String, String>()
-		for ((title, url) in items) if (url.isNotBlank() && url !in names) names[url] = title
+		for ((title, url) in items) if (url.isNotBlank() && url !in names) names[url] = if (title == nameOf(url)) "" else title
 		if (list.none { it.isFolder }) {
 			load(names.map { (url, title) -> Mark(byUrl(url)?.id.orEmpty(), title, url, "") })
 			return
@@ -200,7 +207,7 @@ class Marks {
 					into(new.id, x.inside)
 					if (there == null && n == before) remove(new.id) // (you had all that's in it)
 				} else if (urls.add(x.url)) {
-					list.add(Mark(newId(), x.title.trim().ifEmpty { nameOf(x.url) }, x.url, folder))
+					list.add(Mark(newId(), named(x.title, x.url), x.url, folder))
 					n++
 				}
 			}
@@ -210,6 +217,9 @@ class Marks {
 	}
 
 	companion object {
+		/** A folder always has a name, a bookmark may be without. */
+		private fun named(title: String, url: String): String = title.trim().ifEmpty { if (url.isBlank()) nameOf(url) else "" }
+
 		/** "www.svtplay.se/…" → "svtplay.se" */
 		fun nameOf(url: String): String =
 			if (url.isBlank()) "Folder" else url.substringAfter("://").substringBefore('/').substringBefore('?').removePrefix("www.").ifEmpty { url }

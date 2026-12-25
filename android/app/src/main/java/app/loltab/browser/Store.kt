@@ -124,7 +124,7 @@ object Store {
 		synchronized(this) {
 			for (m in marks.all) {
 				if (out.size >= limit) break
-				if (!m.isFolder && (m.url.lowercase().contains(q) || m.title.lowercase().contains(q))) out[m.url] = m.title
+				if (!m.isFolder && (m.url.lowercase().contains(q) || m.title.lowercase().contains(q))) out[m.url] = m.name
 			}
 		}
 		synchronized(history) {
@@ -202,7 +202,9 @@ object Store {
 			val url = o.optString("url")
 			if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) continue
 			if (url.isEmpty() && o.optString("title").isBlank()) continue
-			out.add(Mark(o.optString("id"), o.optString("title"), url, o.optString("folder")))
+			// Loltab 1.0.20 and older put the site's address where a bookmark has no name ("named": it really is called that)
+			val title = o.optString("title").let { if (url.isNotEmpty() && it == Marks.nameOf(url) && !o.optBoolean("named")) "" else it }
+			out.add(Mark(o.optString("id"), title, url, o.optString("folder")))
 		}
 		return out
 	}
@@ -212,7 +214,10 @@ object Store {
 		val out = JSONArray()
 		for (m in marks.all) {
 			val o = JSONObject().put("id", m.id).put("title", m.title)
-			if (!m.isFolder) o.put("url", m.url)
+			if (!m.isFolder) {
+				o.put("url", m.url)
+				if (m.title == Marks.nameOf(m.url)) o.put("named", true)
+			}
 			if (m.folder.isNotEmpty()) o.put("folder", m.folder)
 			out.put(o)
 		}
@@ -287,7 +292,7 @@ object Store {
 			val url = o.optString("u")
 			val inside = o.optJSONArray("c")?.let { nodesOf(it) }
 			if (inside == null && url.isEmpty()) continue
-			out.add(Node(o.optString("i"), o.optString("t").ifBlank { Marks.nameOf(url) }, url, inside))
+			out.add(Node(o.optString("i"), o.optString("t").ifBlank { if (inside == null) "" else "Folder" }, url, inside))
 		}
 		return out
 	}
@@ -405,22 +410,27 @@ object Store {
 	private val iconPool by lazy { Executors.newFixedThreadPool(2) }
 
 	/**
-	 * A bookmark of a site you haven't been to in Loltab has no icon yet: the site's own /favicon.ico, asked for once,
-	 * and again after a month when it had none.
+	 * A bookmark of a site you haven't been to in Loltab has no icon yet: the site is asked for it once ([SiteIcon]), and
+	 * again after a month when it had none.
 	 */
 	fun wantIcon(host: String) {
 		if (host.isEmpty() || iconFile(host).exists()) return
 		synchronized(asked) { if (!asked.add(host)) return }
 		iconPool.execute {
-			val none = File(iconFile(host).path.removeSuffix(".png") + ".none")
+			val none = File(iconFile(host).path.removeSuffix(".png") + ".none2")
 			if (none.exists() && System.currentTimeMillis() - none.lastModified() < 30 * 86_400_000L) return@execute
-			val icon = try {
-				Net.siteIcon(host)
+			var best: Bitmap? = null
+			try {
+				SiteIcon.look(host, Net::small) { bytes ->
+					val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+					if (b != null && b.width >= 8 && b.width > (best?.width ?: 0)) best = b
+					(best?.width ?: 0) >= 32 // sharp enough: no need to look on
+				}
 			} catch (e: Exception) {
-				return@execute // offline, or the site doesn't answer: next time
+				if (best == null) return@execute // offline, or the site doesn't answer: next time
 			}
-			val b = icon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-			if (b != null && b.width >= 8) saveIcon(host, b) else try {
+			val b = best
+			if (b != null) saveIcon(host, b) else try {
 				none.writeText("")
 			} catch (e: Exception) {
 				// asked again next time

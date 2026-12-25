@@ -7,12 +7,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -22,11 +24,15 @@ import kotlin.math.min
  * screen's edges it scrolls the page (with mouse-wheel steps, so scrolling boxes inside the page
  * work too). Up or Down twice, quickly: straight to that edge, so the next press scrolls. Websites are made for a mouse or a finger; this gives them one.
  *
+ * While an arrow is held the pointer moves with every picture the screen shows ([PointerMotion]), not with the remote's
+ * key repeats: those come 20 times a second. The arrow is a small view of its own that is only shifted, so the page
+ * under it isn't drawn again for it.
+ *
  * The view covers the whole window (toolbar and page), so the pointer can go up onto the toolbar
  * like a real mouse: the button under it is outlined and OK presses it (on the address bar: type
  * an address). Coordinates sent to the page are the WebView's own.
  */
-class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
+class RemoteCursor(context: Context, private val ui: Ui) : FrameLayout(context) {
 	private var px = -1f
 	private var py = -1f
 	var speed = 1f
@@ -48,14 +54,43 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	private var lastPress = 0L
 	private var glide: ValueAnimator? = null
 
+	private val outline = object : View(context) {
+		override fun onDraw(canvas: Canvas) = drawRing(canvas)
+	}
+	private val picture = object : View(context) {
+		override fun onDraw(canvas: Canvas) {
+			canvas.translate(edge.strokeWidth, edge.strokeWidth)
+			canvas.drawPath(arrow, fill)
+			canvas.drawPath(arrow, edge)
+		}
+	}
+
+	private val motion = PointerMotion()
+	private var web: WebView? = null
+	/** The arrow that moves it. */
+	private var key = 0
+	private var lastSign = 0L
+	private var lastPicture = 0L
+	private var lastHover = 0L
+	private var ticking = false
+	/** On its way up from the page onto the toolbar. */
+	private var leaving = false
+	private val tick = Choreographer.FrameCallback { now -> onPicture(now) }
+
 	init {
 		isFocusable = false
 		isClickable = false
 		edge.style = Paint.Style.STROKE
 		edge.strokeJoin = Paint.Join.ROUND
 		ring.style = Paint.Style.STROKE
+		addView(outline, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+		addView(picture, LayoutParams(ui.dp(26 + 8), ui.dp(26 + 8)))
+		picture.setLayerType(LAYER_TYPE_HARDWARE, null)
 		applyPalette()
 	}
+
+	/** Fading is cheap: the arrow and the ring don't lie on each other. */
+	override fun hasOverlappingRendering(): Boolean = false
 
 	fun applyPalette() {
 		fill.color = ui.palette.accent
@@ -73,7 +108,8 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		arrow.lineTo(s * 0.43f, s * 0.68f)
 		arrow.lineTo(s * 0.78f, s * 0.66f)
 		arrow.close()
-		invalidate()
+		picture.invalidate()
+		outline.invalidate()
 	}
 
 	/** Where [v] is, in this view's coordinates. */
@@ -83,22 +119,26 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		return (other[0] - me[0]).toFloat() to (other[1] - me[1]).toFloat()
 	}
 
-	override fun onDraw(canvas: Canvas) {
-		if (px < 0) return
-		target?.let { t ->
-			if (t.isShown) {
-				val (x, y) = spot(t)
-				val pad = ui.dp(2).toFloat()
-				rect.set(x - pad, y - pad, x + t.width + pad, y + t.height + pad)
-				val r = min(rect.height() / 2f, ui.dp(22).toFloat())
-				canvas.drawRoundRect(rect, r, r, ring)
-			}
-		}
-		canvas.save()
-		canvas.translate(px, py)
-		canvas.drawPath(arrow, fill)
-		canvas.drawPath(arrow, edge)
-		canvas.restore()
+	private fun drawRing(canvas: Canvas) {
+		val t = target ?: return
+		if (px < 0 || !t.isShown) return
+		val (x, y) = spot(t)
+		val pad = ui.dp(2).toFloat()
+		rect.set(x - pad, y - pad, x + t.width + pad, y + t.height + pad)
+		val r = min(rect.height() / 2f, ui.dp(22).toFloat())
+		canvas.drawRoundRect(rect, r, r, ring)
+	}
+
+	/** The arrow to where the pointer is. */
+	private fun place() {
+		picture.translationX = px - edge.strokeWidth
+		picture.translationY = py - edge.strokeWidth
+	}
+
+	private fun aim(t: View?) {
+		if (t === target) return
+		target = t
+		outline.invalidate()
 	}
 
 	fun center(web: WebView) {
@@ -106,7 +146,8 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		val (wx, wy) = spot(web)
 		px = wx + web.width / 2f
 		py = wy + web.height / 3f
-		target = null
+		aim(null)
+		place()
 		poke()
 	}
 
@@ -121,16 +162,17 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		removeCallbacks(hide)
 		animate().cancel()
 		alpha = 1f
-		invalidate()
+		if (target != null) outline.invalidate()
 		postDelayed(hide, 6000)
 	}
 
 	/** Away at once (Loltab's own screens have nothing to point at). */
 	fun hideNow() {
+		stopMoving()
 		removeCallbacks(hide)
 		animate().cancel()
 		alpha = 0f
-		target = null
+		aim(null)
 	}
 
 	/** The toolbar button (or other clickable thing) under the pointer, deepest first. */
@@ -144,6 +186,82 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 		return if (v.isClickable || v.isFocusable) v else null
 	}
 
+	// ── Moving ───────────────────────────────────────────────────────────────────────────────
+	private val margin: Float get() = ui.dp(3).toFloat()
+
+	/** How far up it may go: the top of the toolbar, or of the page without one. */
+	private fun roof(webTop: Float): Float = min(bars().firstOrNull { it.isShown }?.let { spot(it).second } ?: webTop, webTop) + margin
+
+	private fun floor(web: WebView, webTop: Float): Float = webTop + web.height - ui.dp(10)
+
+	private fun startMoving(code: Int, web: WebView) {
+		this.web = web
+		key = code
+		leaving = false
+		motion.press()
+		if (ticking) return
+		ticking = true
+		lastPicture = 0L
+		Choreographer.getInstance().postFrameCallback(tick)
+	}
+
+	/** An arrow was let go, wherever that was noticed. */
+	fun release(code: Int) {
+		if (code == key) motion.release()
+	}
+
+	private fun stopMoving() {
+		motion.stop()
+		if (!ticking) return
+		ticking = false
+		Choreographer.getInstance().removeFrameCallback(tick)
+	}
+
+	/** The screen is about to show its next picture. */
+	private fun onPicture(now: Long) {
+		if (!ticking) return
+		val w = web
+		if (w == null || !w.isAttachedToWindow) return stopMoving()
+		// No word from the remote for long: letting go went unnoticed.
+		if (motion.held && SystemClock.uptimeMillis() - lastSign > QUIET_MS) motion.release()
+		val way = motion.next(if (lastPicture == 0L) 1 / 60f else (now - lastPicture) / 1e9f) * ui.dp(100) / 100f * speed
+		lastPicture = now
+		val (wx, wy) = spot(w)
+		val x = px
+		val y = py
+		when (key) {
+			KeyEvent.KEYCODE_DPAD_LEFT -> px = max(margin, px - way)
+			KeyEvent.KEYCODE_DPAD_RIGHT -> px = min(width - margin, px + way)
+			// from the page it stops at the page's top first: there it scrolls
+			KeyEvent.KEYCODE_DPAD_UP -> py = max(if (leaving || py < wy) roof(wy) else wy + margin, py - way)
+			KeyEvent.KEYCODE_DPAD_DOWN -> py = min(floor(w, wy), py + way)
+		}
+		if (px != x || py != y) {
+			place()
+			aim(if (py < wy) under() else null)
+		}
+		val more = motion.moving
+		// The page hears of it a little less often than the screen shows it, and always where it ends.
+		if (py >= wy && (!more || now - lastHover > HOVER_NS)) {
+			lastHover = now
+			hover(w, wx, wy)
+		}
+		if (more) Choreographer.getInstance().postFrameCallback(tick) else ticking = false
+	}
+
+	/** What the pointer is on in the bars. */
+	private fun under(): View? = bars().filter { it.isShown }.firstNotNullOfOrNull { pick(it, px + 1f, py + 1f) }
+
+	override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+		super.onWindowFocusChanged(hasWindowFocus)
+		if (!hasWindowFocus) motion.release()
+	}
+
+	override fun onDetachedFromWindow() {
+		stopMoving()
+		super.onDetachedFromWindow()
+	}
+
 	/**
 	 * Handles one remote key while the pointer is active; false for keys it doesn't use.
 	 * Up at the top of a page that can't scroll further up goes on up onto the toolbar.
@@ -151,81 +269,62 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	fun handleKey(event: KeyEvent, web: WebView): Boolean {
 		if (px < 0) center(web)
 		val down = event.action == KeyEvent.ACTION_DOWN
-		when (event.keyCode) {
+		val code = event.keyCode
+		when (code) {
 			KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-				if (!down) return true
+				if (!down) {
+					release(code)
+					return true
+				}
 				poke()
+				lastSign = SystemClock.uptimeMillis()
 				val repeat = event.repeatCount
-				val accel = 1f + min(repeat, 18) * 0.3f
-				val step = ui.dp(13) * speed * accel
-				val margin = ui.dp(3).toFloat()
 				val (wx, wy) = spot(web)
-				val webTop = wy
-				val shown = bars().filter { it.isShown }
-				val top = shown.firstOrNull()?.let { spot(it).second } ?: webTop
-				val minY = min(top, webTop) + margin
-				val maxX = width - margin
-				val maxY = wy + web.height - ui.dp(10).toFloat()
-				val onBar = py < webTop
+				val top = wy + margin
+				val bottom = floor(web, wy)
+				val onBar = py < wy
 				val now = event.eventTime
-				val twice = repeat == 0 && event.keyCode == lastKey && now - lastPress < DOUBLE_MS
+				val twice = repeat == 0 && code == lastKey && now - lastPress < DOUBLE_MS
 				if (repeat == 0) {
-					lastKey = event.keyCode
+					lastKey = code
 					lastPress = now
 				} else lastKey = 0
 				// Still on its way: it is there now. (Ending one that has ended would bring the pointer back to that edge.)
 				glide?.let { if (it.isStarted) it.end() }
 				glide = null
 				if (twice && !onBar) {
-					val edge = when (event.keyCode) {
-						KeyEvent.KEYCODE_DPAD_UP -> webTop + margin
-						KeyEvent.KEYCODE_DPAD_DOWN -> maxY
+					val to = when (code) {
+						KeyEvent.KEYCODE_DPAD_UP -> top
+						KeyEvent.KEYCODE_DPAD_DOWN -> bottom
 						else -> py
 					}
 					// (Already there: it goes on scrolling, below.)
-					if (abs(edge - py) > step) {
-						glideTo(edge)
+					if (abs(to - py) > ui.dp(16) * speed) {
+						stopMoving()
+						glideTo(to)
 						return true
 					}
 				}
-				when (event.keyCode) {
-					KeyEvent.KEYCODE_DPAD_UP -> {
-						if (onBar) py = max(minY, py - step)
-						else if (py - step < webTop + margin) {
-							if (web.canScrollVertically(-1)) {
-								py = webTop + margin
-								wheel(web, wx, wy, 0f, 1f + repeat * 0.15f)
-							} else if (py > webTop + margin + 0.5f) py = webTop + margin
-							else py = max(minY, webTop - ui.dp(10) - step / 2f)      // on up, onto the toolbar
-						} else py -= step
+				if (repeat == 0 || !motion.held || key != code) startMoving(code, web)
+				if (onBar) return true
+				// At the edge the page scrolls, a wheel step for each word from the remote.
+				when (code) {
+					KeyEvent.KEYCODE_DPAD_UP -> if (py < top + 0.5f) {
+						if (web.canScrollVertically(-1)) wheel(web, wx, wy, 0f, 1f + repeat * 0.15f)
+						else if (!leaving) {
+							startMoving(code, web) // on up, onto the toolbar, slowly again: one press is enough to be on something there
+							leaving = true
+							motion.atLeast((py - wy + ui.dp(17)) / (ui.dp(100) / 100f * speed))
+						}
 					}
-					KeyEvent.KEYCODE_DPAD_DOWN -> {
-						if (onBar) py = if (py + step >= webTop) webTop + margin else py + step
-						else if (py + step > maxY) {
-							py = maxY
-							wheel(web, wx, wy, 0f, -(1f + repeat * 0.15f))
-						} else py += step
-					}
-					KeyEvent.KEYCODE_DPAD_LEFT -> {
-						if (px - step < margin) {
-							px = margin
-							if (!onBar) wheel(web, wx, wy, -1f, 0f)
-						} else px -= step
-					}
-					KeyEvent.KEYCODE_DPAD_RIGHT -> {
-						if (px + step > maxX) {
-							px = maxX
-							if (!onBar) wheel(web, wx, wy, 1f, 0f)
-						} else px += step
-					}
+					KeyEvent.KEYCODE_DPAD_DOWN -> if (py > bottom - 0.5f) wheel(web, wx, wy, 0f, -(1f + repeat * 0.15f))
+					KeyEvent.KEYCODE_DPAD_LEFT -> if (px < margin + 0.5f) wheel(web, wx, wy, -1f, 0f)
+					KeyEvent.KEYCODE_DPAD_RIGHT -> if (px > width - margin - 0.5f) wheel(web, wx, wy, 1f, 0f)
 				}
-				target = if (py < webTop) shown.firstNotNullOfOrNull { pick(it, px + 1f, py + 1f) } else null
-				if (py >= webTop) hover(web, wx, wy)
-				invalidate()
 				return true
 			}
 			KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-				if (!down && event.action == KeyEvent.ACTION_UP) {
+				if (down) stopMoving() else if (event.action == KeyEvent.ACTION_UP) {
 					poke()
 					val (wx, wy) = spot(web)
 					if (py < wy) target?.let { onBarClick(it) }
@@ -246,12 +345,12 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 
 	/** To the top or bottom edge, quick but visible, so you see where it went. */
 	private fun glideTo(y: Float) {
-		target = null
+		aim(null)
 		glide = ValueAnimator.ofFloat(py, y).apply {
 			duration = 110
 			addUpdateListener {
 				py = it.animatedValue as Float
-				invalidate()
+				place()
 			}
 			start()
 		}
@@ -261,8 +360,8 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	fun intoPage(web: WebView) {
 		val (_, wy) = spot(web)
 		if (py in 0f..wy) py = wy + ui.dp(3)
-		target = null
-		invalidate()
+		aim(null)
+		place()
 	}
 
 	/** A finger tap where the pointer is. */
@@ -310,5 +409,9 @@ class RemoteCursor(context: Context, private val ui: Ui) : View(context) {
 	private companion object {
 		/** Two presses within this time belong together (tapping along slowly still moves step by step). */
 		const val DOUBLE_MS = 280L
+
+		/** A held key says so many times a second. Nothing for this long: it isn't held any more. */
+		const val QUIET_MS = 900L
+		const val HOVER_NS = 45_000_000L
 	}
 }

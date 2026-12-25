@@ -154,7 +154,7 @@ class BookmarksScreen(private val activity: MainActivity, private val ui: Ui, pr
 		r.addView(MarkIcon.of(activity, ui, m), LayoutParams(ui.dp(22), ui.dp(22)))
 		val texts = LinearLayout(activity)
 		texts.orientation = VERTICAL
-		val t = ui.text(m.title, 15f, p.text, ui.sansBold)
+		val t = ui.text(m.name, 15f, p.text, ui.sansBold)
 		t.isSingleLine = true
 		t.ellipsize = TextUtils.TruncateAt.END
 		texts.addView(t)
