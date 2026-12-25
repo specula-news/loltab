@@ -12,6 +12,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -55,12 +56,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import app.loltab.browser.filters.FilterLists
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Loltab's window: the toolbar, the tabs and the panels on top of them. */
 class MainActivity : ComponentActivity() {
@@ -2074,6 +2078,107 @@ class MainActivity : ComponentActivity() {
 		choices(m.title, items)
 	}
 
+	/**
+	 * Your bookmarks from Google, Edge or Chrome: the TV shows a QR code to a page of its own on the home network
+	 * ([PhonePage]); the file chosen there comes here. The page is open as long as this shows.
+	 */
+	fun importBookmarks() {
+		val box = dropdown()
+		box.setPadding(ui.dp(26), ui.dp(22), ui.dp(26), ui.dp(20))
+		box.addView(ui.text("Bookmarks from Google, Edge or Chrome", 23f, palette.text, ui.display))
+		val both = LinearLayout(this)
+		both.gravity = Gravity.CENTER_VERTICAL
+		val frame = FrameLayout(this)
+		frame.background = ui.rounded(Color.WHITE, 14f)
+		frame.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+		val code = ImageView(this)
+		frame.addView(code, FrameLayout.LayoutParams(ui.dp(QR_SIZE), ui.dp(QR_SIZE)))
+		both.addView(frame)
+		val steps = LinearLayout(this)
+		steps.orientation = LinearLayout.VERTICAL
+		fun line(text: String, size: Float, color: Int, bold: Boolean = false): TextView {
+			val t = ui.text(text, size, color, if (bold) ui.sansBold else ui.sans)
+			t.setLineSpacing(0f, 1.2f)
+			steps.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(10) })
+			return t
+		}
+		line("1.  Scan the code with your phone, or type this address in the browser on your computer:", 15f, palette.text)
+		val address = line("…", 19f, palette.accent, true)
+		line("2.  Choose your bookmarks file on that page. It also shows how to get the file from Edge, from Chrome and from your Google account.", 15f, palette.text)
+		line("3.  Your bookmarks show up here.", 15f, palette.text)
+		line("The phone or computer has to be on the same home network as this TV. The page closes when you leave this.", 12.5f, palette.text3)
+		both.addView(steps, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(24) })
+		box.addView(both, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(14) })
+
+		var gone = false
+		var phone: PhonePage? = null
+		// Leaving this (Back, Cancel, or the file came) closes the page.
+		box.addView(object : View(this) {
+			override fun onDetachedFromWindow() {
+				super.onDetachedFromWindow()
+				gone = true
+				phone?.stop()
+			}
+		}, LinearLayout.LayoutParams(1, 1))
+		val cancel = ui.secondaryButton("Cancel") { closePanels() }
+		box.addView(cancel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
+		openPanel(box, centered(min(ui.dp(720), root.width - ui.dp(24))), cancel)
+
+		background({
+			val page = PhonePage(cacheDir, assets.open("pages/import.html").bufferedReader().use { it.readText() }) { file ->
+				val found = try {
+					BookmarkFile.read(file)
+				} catch (e: Exception) {
+					null
+				}
+				if (found == null) "There are no bookmarks in that file. It has to be the HTML file that the browser exports, or the ZIP file from Google."
+				else {
+					runOnUiThread {
+						if (!gone) {
+							closePanels()
+							bookmarksArrived(found)
+						}
+					}
+					""
+				}
+			}
+			val link = page.start()
+			Triple(page, link, link?.let { qrCode(it, ui.dp(QR_SIZE)) })
+		}, null) { (page, link, picture) ->
+			phone = page
+			when {
+				gone -> page.stop()
+				link == null -> address.text = "This TV is not on a home network"
+				else -> {
+					address.text = link.removePrefix("http://")
+					code.setImageBitmap(picture)
+				}
+			}
+		}
+	}
+
+	private fun bookmarksArrived(found: BookmarkFile.Found) {
+		fun take(instead: Boolean) {
+			val n = Store.takeMarks(found, instead)
+			toast(if (n == 0) "You had them all already" else if (n == 1) "1 bookmark came in" else "$n bookmarks came in")
+			marksChanged()
+		}
+		val mine = Store.markCount()
+		if (mine == 0) return take(false)
+		choices(if (found.count == 1) "1 bookmark has arrived" else "${found.count} bookmarks have arrived", listOf(
+			"Add them to mine" to { take(false) },
+			(if (mine == 1) "Put them in place of the one I have" else "Put them in place of my $mine") to { take(true) },
+			"Forget them" to {},
+		))
+	}
+
+	/** A black-on-white QR code of [text], [size] pixels wide. */
+	private fun qrCode(text: String, size: Int): Bitmap {
+		val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 0))
+		val pixels = IntArray(size * size) { i -> if (m.get(i % size, i / size)) Color.BLACK else Color.WHITE }
+		return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+	}
+
 	/** The bookmarks bar, one of the folders, or a new one. */
 	private fun chooseFolder(m: Mark, onChosen: (String) -> Unit) {
 		val items = ArrayList<Pair<String, () -> Unit>>()
@@ -2315,5 +2420,8 @@ class MainActivity : ComponentActivity() {
 
 		/** Rows in a dropped-down folder (more: in the list of all bookmarks). */
 		private const val MAX_DROPPED = 60
+
+		/** The QR code for bookmarks from a phone or computer (dp). */
+		private const val QR_SIZE = 190
 	}
 }

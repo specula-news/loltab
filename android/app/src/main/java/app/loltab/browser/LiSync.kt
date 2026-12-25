@@ -522,7 +522,11 @@ object LiSync {
 			val k = keys.next()
 			if (k !in LOCAL_ONLY) prefs.put(k, all.opt(k))
 		}
-		val out = JSONObject().put("v", 1).put("app", APP).put("prefs", prefs).put("bookmarkTree", Store.marksJson())
+		val out = JSONObject().put("v", 1).put("app", APP).put("prefs", prefs)
+		// (Thousands of bookmarks don't fit in what Li'Server takes: they stay on this TV then, and the settings still travel.)
+		val tree = Store.marksJson()
+		if (tree.toString().length > 380_000) return out
+		out.put("bookmarkTree", tree)
 		// Also without folders, for a TV with an older Loltab (left out when there are thousands: Li'Server has a limit).
 		val plain = Store.plainMarksJson()
 		if (plain.length() <= 800) out.put("bookmarks", plain)

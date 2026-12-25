@@ -74,5 +74,7 @@ dependencies {
 	implementation("androidx.activity:activity:1.13.0")
 	// Scripts that run before a page's own, page ↔ app messages, Loltab's own pages.
 	implementation("androidx.webkit:webkit:1.12.1")
+	// The QR code for getting your bookmarks from a phone or computer.
+	implementation("com.google.zxing:core:3.5.3")
 	testImplementation("junit:junit:4.13.2")
 }

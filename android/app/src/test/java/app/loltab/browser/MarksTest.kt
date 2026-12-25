@@ -104,4 +104,21 @@ class MarksTest {
 		assertEquals("D F E", m.names())
 		assertEquals("A2", m.names(f.id))
 	}
+
+	@Test
+	fun fromAFile() {
+		fun b(t: String) = BookmarkFile.Item(t, "https://$t.se/", "", null)
+		fun f(t: String, vararg x: BookmarkFile.Item) = BookmarkFile.Item(t, "", "", arrayListOf(*x))
+		val m = marks("a", "b")
+		val news = m.addFolder("News")
+		m.add("dn", "https://dn.se/", news.id)
+		val file = listOf(b("c"), b("a"), f("news", b("dn"), b("svd"), f("deep", b("x"))), f("had", b("b")), f("new", b("y"), b("y")))
+		assertEquals(4, m.take(file, false) - 0)
+		assertEquals("a b News c new", m.names())
+		assertEquals("dn svd deep", m.names(news.id))
+		assertEquals(0, m.take(file, false))
+		assertEquals("a b News c new", m.names())
+		assertEquals(7, m.take(file, true))
+		assertEquals("c a news had new", m.names())
+	}
 }

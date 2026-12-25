@@ -40,6 +40,7 @@ class BookmarksScreen(private val activity: MainActivity, private val ui: Ui, pr
 		head.addView(ui.text("Bookmarks", 28f, p.text, ui.display), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(12) })
 		fun button(label: String, onClick: () -> Unit) =
 			head.addView(ui.secondaryButton(label, onClick), LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(10) })
+		button("From Google or Edge") { activity.importBookmarks() }
 		button("New folder") {
 			activity.askText("New folder", "Its name", "") { name ->
 				if (name.isBlank()) return@askText

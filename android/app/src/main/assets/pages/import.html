@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bookmarks to Loltab</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#131110;color:#f5eddd;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:28px 20px 60px}
+h1{margin:0 0 4px;font-size:27px;line-height:1.2}
+p{margin:0 0 12px;color:#b3a895}
+.pick{display:block;margin:22px 0 10px;padding:30px 20px;border:2px dashed #6b5a3c;border-radius:20px;background:#1d1a16;text-align:center;cursor:pointer}
+.pick:hover,.pick.over,.pick:focus-within{border-color:#f0a63a;background:#27221c}
+.pick b{display:inline-block;padding:13px 24px;border-radius:999px;background:#f0a63a;color:#131110;font-size:17px}
+.pick span{display:block;margin-top:12px;color:#b3a895;font-size:14px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#say{min-height:28px;margin:0 0 20px;font-weight:600}
+#say.good{color:#8ed3a2}#say.bad{color:#ff9a8e}
+section{margin-top:14px;padding:18px 20px;border:1px solid #3b342a;border-radius:18px;background:#1d1a16}
+h2{margin:0 0 8px;font-size:18px}
+ol{margin:0;padding-left:22px}li{margin:6px 0}
+code{padding:2px 7px;border-radius:7px;background:#382a18;color:#ffd08a;font-size:14px;user-select:all}
+a{color:#f0a63a}
+.go{display:inline-block;margin:4px 0;padding:9px 16px;border:1px solid #f0a63a;border-radius:999px;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Bookmarks to Loltab</h1>
+<p>Choose the bookmarks file and it goes straight to your TV. Don't have the file yet? How to get it is below.</p>
+<label class="pick" id="pick"><input type="file" id="file"><b>Choose the file</b><span id="drop"></span></label>
+<div id="say" role="status"></div>
+<section id="edge"><h2>From Edge (on a computer)</h2>
+<ol><li>Type <code>edge://favorites</code> in the address field and press Enter.</li><li>Press the three dots <b>⋯</b> at the top, then <b>Export favorites</b> (Exportera favoriter), and save the file.</li><li>Come back here and choose that file.</li></ol></section>
+<section id="chrome"><h2>From Chrome (on a computer)</h2>
+<ol><li>Type <code>chrome://bookmarks</code> in the address field and press Enter.</li><li>Press the three dots <b>⋮</b> at the top right, then <b>Export bookmarks</b> (Exportera bokmärken), and save the file.</li><li>Come back here and choose that file.</li></ol></section>
+<section id="google"><h2>From your Google account (phone or computer)</h2>
+<p>This gets the bookmarks that Chrome has saved in your Google account.</p>
+<ol><li><a class="go" href="https://takeout.google.com/settings/takeout/custom/chrome" target="_blank" rel="noopener noreferrer">Open Google's download page</a><br>Sign in there. Only <b>Chrome</b> has to be ticked; under it you can choose just <b>Bookmarks</b>.</li><li>Press <b>Next step</b>, then <b>Create export</b>. Google writes when it's ready, mostly within some minutes.</li><li>Download it, come back here and choose the ZIP file as it is.</li></ol></section>
+</main>
+<script>
+(function(){
+	var file=document.getElementById('file'),pick=document.getElementById('pick'),say=document.getElementById('say');
+	var phone=/android|iphone|ipad|mobile/i.test(navigator.userAgent);
+	document.getElementById('drop').textContent=phone?'An HTML file, or the ZIP file from Google':'or drop it here. An HTML file, or the ZIP file from Google';
+	// the way that works on this device first
+	var main=document.querySelector('main'),first=phone?'google':/edg/i.test(navigator.userAgent)?'edge':'chrome',at=document.querySelector('section');
+	main.insertBefore(document.getElementById(first),at);
+	function tell(t,how){say.textContent=t;say.className=how||''}
+	function send(f){
+		if(!f)return;
+		tell('Sending '+f.name+' …');
+		var x=new XMLHttpRequest();
+		x.open('POST',location.pathname);
+		x.upload.onprogress=function(e){if(e.lengthComputable&&e.total>2e6)tell('Sending … '+Math.round(e.loaded/e.total*100)+'%')};
+		x.onload=function(){if(x.status===200){tell('✓ It has arrived. Look at your TV.','good');pick.style.display='none'}else tell(x.responseText||'That did not work. Try again.','bad');file.value=''};
+		x.onerror=function(){tell('The TV does not answer. Is the QR code still on its screen, and are you on the same Wi-Fi?','bad');file.value=''};
+		x.setRequestHeader('Content-Type','application/octet-stream');
+		x.send(f);
+	}
+	file.onchange=function(){send(file.files[0])};
+	['dragenter','dragover'].forEach(function(n){addEventListener(n,function(e){e.preventDefault();pick.className='pick over'})});
+	['dragleave','drop'].forEach(function(n){addEventListener(n,function(e){e.preventDefault();pick.className='pick'})});
+	addEventListener('drop',function(e){send(e.dataTransfer.files[0])});
+})();
+</script>
+</body>
+</html>

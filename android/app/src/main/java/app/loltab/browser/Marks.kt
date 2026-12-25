@@ -158,6 +158,33 @@ class Marks {
 		for ((url, title) in names) if (byUrl(url) == null) add(title, url)
 	}
 
+	/**
+	 * Bookmarks from a file ([BookmarkFile]): last on the bar, into the folders you have by the same name, and none twice.
+	 * [instead]: in place of everything there is. Returns how many came in.
+	 */
+	fun take(items: List<BookmarkFile.Item>, instead: Boolean): Int {
+		if (instead) list.clear()
+		val urls = HashSet<String>()
+		for (m in list) if (!m.isFolder) urls.add(m.url)
+		var n = 0
+		fun into(folder: String, l: List<BookmarkFile.Item>) {
+			for (x in l) {
+				if (x.inside != null) {
+					val there = list.firstOrNull { it.isFolder && it.folder == folder && it.title.equals(x.title, ignoreCase = true) }
+					val new = there ?: addFolder(x.title, folder)
+					val before = n
+					into(new.id, x.inside)
+					if (there == null && n == before) remove(new.id) // (you had all that's in it)
+				} else if (urls.add(x.url)) {
+					list.add(Mark(newId(), x.title.trim().ifEmpty { nameOf(x.url) }, x.url, folder))
+					n++
+				}
+			}
+		}
+		into("", items)
+		return n
+	}
+
 	companion object {
 		/** "www.svtplay.se/…" → "svtplay.se" */
 		fun nameOf(url: String): String =

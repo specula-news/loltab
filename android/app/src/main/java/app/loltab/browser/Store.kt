@@ -3,6 +3,8 @@ package app.loltab.browser
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -233,6 +235,31 @@ object Store {
 			marks.takePlain(list)
 			saveMarks()
 		}
+	}
+
+	/** Bookmarks from a file: with yours, or [instead] of them. Their pictures come along. Returns how many came in. */
+	fun takeMarks(found: BookmarkFile.Found, instead: Boolean): Int {
+		val n = synchronized(this) { marks.take(found.items, instead).also { if (it > 0 || instead) saveMarks() } }
+		iconPool.execute {
+			var left = 1500
+			fun pictures(l: List<BookmarkFile.Item>) {
+				for (x in l) {
+					if (x.inside != null) pictures(x.inside)
+					if (x.icon.isEmpty() || left <= 0) continue
+					val host = Uri.parse(x.url).host.orEmpty()
+					if (host.isEmpty() || iconFile(host).exists()) continue
+					left--
+					try {
+						val bytes = Base64.decode(x.icon.substringAfter(','), Base64.DEFAULT)
+						BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { saveIcon(host, it) }
+					} catch (e: Exception) {
+						// a letter then
+					}
+				}
+			}
+			pictures(found.items)
+		}
+		return n
 	}
 
 	private fun saveMarks() {

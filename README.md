@@ -29,6 +29,7 @@ It's the browser sibling of [Loltube](https://github.com/specula-news/loltube) (
 - **Loltab's own screens are native**: Home, Settings and History open instantly, before a web page engine is even started; it starts in the background while you choose where to go, and tabs you haven't opened yet don't start one at all.
 - **Bookmarks in one press**: the star in the address bar bookmarks the page you're on (or removes it). Hold the star to change its name, address or folder.
 - **Bookmarks bar** under the address bar, as in Edge and Chrome, with **folders** that drop down. Hold OK on a bookmark (there, on Home or in the list behind the pencil) to rename it, change its address, move it with the arrows, put it in a folder or remove it.
+- **Your bookmarks from Google, Edge or Chrome**: Bookmarks (the pencil) › *From Google or Edge* shows a QR code. Choose the exported file on your phone or computer and it goes straight to the TV over the home network, folders and icons included.
 - **Page size in one press**: the magnifier in the toolbar makes the site bigger or smaller at once (◀ ▶), without reloading, and remembers it for that site.
 - Tabs, history, search suggestions from your history and bookmarks, desktop sites, downloads, full-screen video, file uploads.
 - Search with Google, DuckDuckGo, Brave Search, Startpage, Bing or Ecosia.
@@ -112,7 +113,7 @@ npm test
 
 Loltab is free software under the **GPL-3.0** (see `LICENSE`).
 
-- Look, fonts and icons from Lolish's Project and Loltube. DM Sans and Fraunces are under the SIL Open Font License, and Material Icons under Apache-2.0.
+- Look, fonts and icons from Lolish's Project and Loltube. DM Sans and Fraunces are under the SIL Open Font License, and Material Icons and ZXing (the QR code) under Apache-2.0.
 - Cookie pop-ups are answered by [autoconsent](https://github.com/duckduckgo/autoconsent), © DuckDuckGo, Mozilla Public License 2.0 (`tools/consent.mjs` makes `assets/content/consent.js` from it).
 - Filter lists by [EasyList](https://easylist.to), [Peter Lowe](https://pgl.yoyo.org/adservers/), [Frellwit](https://github.com/lassekongo83/Frellwits-filter-lists), [URLhaus / malware-filter](https://gitlab.com/malware-filter) and [AdGuard](https://adguard.com), each under its own license.
 - The YouTube ad removal follows [uBlock Origin](https://github.com/gorhill/uBlock), [TizenTube](https://github.com/reisxd/TizenTube) and Loltube.

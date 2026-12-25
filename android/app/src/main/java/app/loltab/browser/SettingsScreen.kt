@@ -341,6 +341,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		val n = Store.markCount()
 		action("Your bookmarks", "Move, rename, change the address, folders", if (n == 1) "1 bookmark" else "$n bookmarks") { activity.openBookmarks() }
 		action("Add a bookmark", "Type its address; it shows in the bookmarks bar and on Loltab Home", "Add") { activity.addBookmarkByHand { refresh() } }
+		action("From Google, Edge or Chrome", "Your bookmarks from the browser on your computer or from your Google account, with a QR code", "Get them") { activity.importBookmarks() }
 		prefCycle(Prefs.KEY_MARKS_BAR, "Bookmarks bar", "Under the address bar, as in Edge and Chrome (not on a narrow screen)",
 			listOf("all" to "Always", "web" to "Not on Home", "off" to "Off"))
 		header("Page size of your bookmarks")
@@ -835,7 +836,7 @@ class SettingsScreen(private val activity: MainActivity, private val ui: Ui, sta
 		}
 		header("Thanks to")
 		note("EasyList, EasyPrivacy, Peter Lowe, Frellwit, URLhaus and AdGuard for the filter lists · cookie pop-ups are answered by autoconsent, © DuckDuckGo (Mozilla Public License 2.0) · SponsorBlock by Ajay Ramachandran and its community · " +
-			"the YouTube ad removal follows uBlock Origin, TizenTube and Loltube · DM Sans and Fraunces (SIL Open Font License) · Material Icons (Apache 2.0).")
+			"the YouTube ad removal follows uBlock Origin, TizenTube and Loltube · DM Sans and Fraunces (SIL Open Font License) · Material Icons and ZXing (Apache 2.0).")
 	}
 
 	/** Update download progress. */
